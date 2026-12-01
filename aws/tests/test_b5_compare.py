@@ -35,6 +35,23 @@ def load_tool():
 b5 = load_tool()
 
 
+class FrozenDatetime(datetime):
+    """The tool reads the wall clock (datetime.now) to pick its sample months; these tests were
+    written for 2026-11-09 and hard-code the months that date gives (2026-12, ...). Freezing the
+    tool's clock keeps them valid after that month has passed (they broke on 2026-12-01)."""
+    FROZEN = datetime(2026, 11, 9, 6, 0, tzinfo=timezone.utc)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.FROZEN if tz is None else cls.FROZEN.astimezone(tz)
+
+
+def setUpModule():
+    patcher = mock.patch.object(b5, "datetime", FrozenDatetime)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class FakeResponse(io.BytesIO):
     def __init__(self, body, status=200, headers=None):
         super().__init__(json.dumps(body).encode() if not isinstance(body, bytes) else body)

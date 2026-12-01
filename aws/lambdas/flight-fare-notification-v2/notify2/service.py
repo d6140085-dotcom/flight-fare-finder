@@ -40,7 +40,8 @@ class Deps:
     catalog: object = None        # searchlinks.Catalog, or None: no links section
     marker: str = None            # Aviasales marker (TP_MARKER, deploy time); None: plain Aviasales link only
     partner_trs: str = None       # TP_TRS: Travelpayouts project id, for formats with a `trs` rule (never logged)
-    partner_formats: tuple = partnerlinks.APPROVED_FORMATS   # approved partner-link formats (empty: fail closed)
+    partner_formats: tuple = partnerlinks.APPROVED_FORMATS   # approved partner-link formats
+    partner_sub_id: str = None    # PARTNER_SUB_ID: this Lambda's own trusted Sub ID (never from the message)
 
 
 def search_links(m, now, deps, partner_url=None):
@@ -91,6 +92,7 @@ def with_partner_link(links, url, deps):
         expected = partnerlinks.expected_destination(av.url, deps.marker)
         partnerlinks.check_format(url, expected_destination=expected, marker=deps.marker,
                                   trs=getattr(deps, "partner_trs", None),
+                                  sub_id=getattr(deps, "partner_sub_id", None),
                                   formats=getattr(deps, "partner_formats", partnerlinks.APPROVED_FORMATS))
     except partnerlinks.PartnerLinkError as e:
         raise mailer.AffiliateLinkUnavailable(f"partner_link_invalid:{e.reason}") from None

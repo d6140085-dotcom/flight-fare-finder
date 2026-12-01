@@ -423,9 +423,9 @@ class BlockedTests(PartnerBase):
     def test_09_unapproved_redirect_format(self):
         m = v2()
         dest = self.dest(m)
-        # the shipped list is empty: every partner link fails closed
-        self.assertEqual(pl.APPROVED_FORMATS, ())
-        self.assertEqual(self.run_msg(v2(link=partner(dest)), d=self.pdeps(formats=pl.APPROVED_FORMATS)),
+        # B6-3C ships exactly one approved format (tp.media/r); an empty list still fails closed
+        self.assertEqual([f.name for f in pl.APPROVED_FORMATS], ["tp-media-r-2026-12"])
+        self.assertEqual(self.run_msg(v2(link=partner(dest)), d=self.pdeps(formats=())),
                          "blocked:partner_link_invalid:no_approved_format")
         # a Travelpayouts-looking host is not trusted because of its name
         tp_like = f"https://tp.media/r?marker={MARKER}&u=" + urllib.parse.quote(dest, safe="")
@@ -626,9 +626,9 @@ class ModeConfigTests(unittest.TestCase):
             notify_handler.link_mode_notice(mode, log=logs.append)
         self.assertTrue(logs[0].startswith("links: ERROR AFFILIATE_LINK_MODE=disabled"))
         self.assertIn("ticket #257588", logs[1])
+        self.assertEqual(len(logs), 2)                    # B6-3C: one format is approved by default
+        notify_handler.link_mode_notice("partner_api", formats=(), log=logs.append)
         self.assertIn("no partner-link format is approved", logs[2])
-        notify_handler.link_mode_notice("partner_api", formats=(test_format(),), log=logs.append)
-        self.assertEqual(len(logs), 3)
         out = []
         d = notify_handler.link_deps({"TP_MARKER": "000000", "TP_TRS": "123456"}, log=out.append)
         self.assertEqual(d["partner_trs"], "123456")
@@ -648,7 +648,8 @@ class ModeConfigTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 d = h.deps()
                 self.assertEqual(d.settings.affiliate_link_mode, expected)
-                self.assertEqual(d.partner_formats, ())                 # partner_api: fails closed
+                self.assertEqual(d.partner_formats, pl.APPROVED_FORMATS)
+                self.assertEqual(d.partner_sub_id, "fff-alert-v1")       # its own trusted Sub ID
 
     def test_handler_prints_nothing_secret_at_cold_start(self):
         notify_handler = load_handler()

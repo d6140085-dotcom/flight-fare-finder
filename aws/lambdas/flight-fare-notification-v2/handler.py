@@ -88,7 +88,18 @@ def link_deps(env, log=print):
         log("links: ERROR TP_TRS has an unexpected format; partner links requiring it will be rejected")
         trs = None
     out["partner_trs"] = trs
+    # PARTNER_SUB_ID (B6-3C): the Sub ID this Lambda expects in partner links. Its own trusted
+    # configuration, never taken from the message; must equal the fare check's PARTNER_SUB_ID.
+    # A malformed value is dropped, so partner links fail closed.
+    sub_id = (env.get("PARTNER_SUB_ID") or DEFAULT_SUB_ID).strip()
+    if not partnerlinks.SUB_ID_RE.match(sub_id):
+        log("links: ERROR PARTNER_SUB_ID has an unexpected format; partner links will be rejected")
+        sub_id = None
+    out["partner_sub_id"] = sub_id
     return out
+
+
+DEFAULT_SUB_ID = "fff-alert-v1"     # = the fare check's PARTNER_SUB_ID default
 
 
 RESERVE_MS = 15_000   # stop starting new messages when less than this is left (Resend timeout 10 s + DB)
