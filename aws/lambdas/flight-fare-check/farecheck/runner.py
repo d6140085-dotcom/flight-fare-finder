@@ -9,7 +9,7 @@ Live mode fans out to the parser, passing the resolved month and the scheduler's
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import matching, months, partnerapi, status, workitems
+from . import matching, months, partnerapi, ratelimit, status, workitems
 from .config import ConfigError
 from .effects import DryRunPublisher, DryRunViolation, SqsPublisher
 from .travelpayouts import OK, Client
@@ -144,9 +144,11 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
             log(f"{item.key}: DRY_RUN partner link not requested (the Partner Links API is never called in dry run)")
         else:
             try:
+                opts = dict(partner or {})
+                limiter = opts.pop("limiter", None) or partner_limiter(settings, client_factory)
                 link = partnerapi.approved_partner_link(
                     bodies[0], token=token, marker=settings.tp_marker, trs=settings.tp_trs,
-                    sub_id=settings.partner_sub_id, remaining_ms=remaining_ms, **(partner or {}))
+                    sub_id=settings.partner_sub_id, limiter=limiter, remaining_ms=remaining_ms, **opts)
             except partnerapi.PartnerLinkUnavailable as e:
                 log(f"{item.key}: partner link unavailable ({e.reason}); enqueued nothing for "
                     f"{len(bodies)} matched recipient(s); the next scheduled fare check retries")
@@ -159,3 +161,18 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
     out.update({"cheapest_twd": o.price, "matched": len(bodies), "skipped": ev.skipped})
     log(f"{item.key}: enqueued {len(bodies)}{' (DRY_RUN, nothing sent)' if dry_run else ''}, skipped {ev.skipped}")
     return out
+
+
+def partner_limiter(settings, client_factory):
+    """The global Partner Links API rate limiter (B6-3D), created only when a link is needed in
+    partner_api mode: disabled/direct modes and dry run never touch DynamoDB. Any setup problem is
+    rate_config_invalid (fail closed: no API call, nothing enqueued)."""
+    try:
+        client = client_factory("dynamodb")
+    except Exception:                                   # noqa: BLE001 - e.g. a guarded factory refusing
+        raise partnerapi.PartnerLinkUnavailable("rate_config_invalid") from None
+    try:
+        return ratelimit.RateLimiter(client, settings.partner_state_table, settings.tp_marker,
+                                     settings.partner_rate_budget)
+    except ratelimit.RateLimitDenied as e:
+        raise partnerapi.PartnerLinkUnavailable(e.reason) from None

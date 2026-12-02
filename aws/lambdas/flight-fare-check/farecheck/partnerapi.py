@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
-from . import months, partnerlinks, searchlinks
+from . import months, partnerlinks, ratelimit, searchlinks
 
 API_URL = "https://api.travelpayouts.com/links/v1/create"
 # Confirmed by Travelpayouts Support (tickets #257588/#258173, 2026-11-28) and by the controlled
@@ -77,10 +77,17 @@ def request_body(destination, marker, trs, sub_id):
             "links": [{"url": destination, "sub_id": sub_id}]}
 
 
-def create_link(destination, *, token, marker, trs, sub_id, transport=urllib_post_json,
+def create_link(destination, *, token, marker, trs, sub_id, limiter=None, transport=urllib_post_json,
                 auth_header=CONFIRMED_AUTH_HEADER, sleep=time.sleep, remaining_ms=None):
     """The partner_url for `destination` (Layer A checked, NOT yet format-approved), or
-    PartnerLinkUnavailable. At most one retry, only for a timeout/network error, 429 or 5xx."""
+    PartnerLinkUnavailable. At most one retry, only for a timeout/network error, 429 or 5xx.
+
+    B6-3D: EVERY HTTP attempt first acquires a NEW permit from the global `limiter` and uses it
+    immediately before the request starts (ratelimit.RateLimiter.use: at most 2 s old, single
+    use). No limiter, no permit, or an expired permit: no request (fail closed, reason
+    rate_*). Permits are never refunded."""
+    if limiter is None:
+        raise PartnerLinkUnavailable("rate_config_invalid")             # no path without the limiter
     if not auth_header:
         raise PartnerLinkUnavailable("auth_method_unconfirmed")
     if not token:
@@ -89,6 +96,11 @@ def create_link(destination, *, token, marker, trs, sub_id, transport=urllib_pos
                auth_header: token}
     body = request_body(destination, marker, trs, sub_id)
     for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            permit = limiter.acquire()                                  # a new permit for this attempt
+            limiter.use(permit)                                         # immediately before the request
+        except ratelimit.RateLimitDenied as e:
+            raise PartnerLinkUnavailable(e.reason) from None
         try:
             response = transport(API_URL, headers, body, REQUEST_TIMEOUT_SECONDS)
         except HttpError as e:
@@ -147,7 +159,7 @@ def expected_destination(body, *, marker, links_config=None, catalog=None):
         raise PartnerLinkUnavailable(e.reason) from None
 
 
-def approved_partner_link(body, *, token, marker, trs, sub_id, formats=None, transport=urllib_post_json,
+def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, formats=None, transport=urllib_post_json,
                           auth_header=CONFIRMED_AUTH_HEADER, sleep=time.sleep, remaining_ms=None,
                           links_config=None, catalog=None):
     """One approved partner link for the offer in `body` (every recipient of the offer shares
@@ -156,7 +168,8 @@ def approved_partner_link(body, *, token, marker, trs, sub_id, formats=None, tra
     B6-3C) this always fails closed."""
     formats = partnerlinks.APPROVED_FORMATS if formats is None else formats
     destination = expected_destination(body, marker=marker, links_config=links_config, catalog=catalog)
-    url = create_link(destination, token=token, marker=marker, trs=trs, sub_id=sub_id, transport=transport,
+    url = create_link(destination, token=token, marker=marker, trs=trs, sub_id=sub_id, limiter=limiter,
+                      transport=transport,
                       auth_header=auth_header, sleep=sleep, remaining_ms=remaining_ms)
     try:
         partnerlinks.check_format(url, expected_destination=destination, marker=marker, trs=trs, sub_id=sub_id,
