@@ -516,16 +516,20 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertFalse(moved["version"].startswith("legacy-"))
 
     def test_ten_subscription_limit(self):
-        for i, month in enumerate(["2026-12", "2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06",
-                                   "2027-07", "2027-08", "2027-09"]):
+        # The harness process uses the real clock: take the next eleven selectable months (from
+        # next month in Asia/Taipei) instead of fixed ones, which expire as the calendar moves.
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone(timedelta(hours=8)))
+        ahead = [f"{now.year + (now.month - 1 + k) // 12:04d}-{(now.month - 1 + k) % 12 + 1:02d}" for k in range(1, 12)]
+        for month in ahead[:10]:
             self.assertEqual(self.create("BKK", month)[0], 201, month)
-        status, _, body, _ = self.create("BKK", "2027-10")
+        status, _, body, _ = self.create("BKK", ahead[10])
         self.assertEqual((status, body["error"], body["details"]), (409, "limit_reached", {"max": 10, "used": 10}))
         listed = self.http.call("GET", "/subscriptions")[2]
         self.assertEqual(listed["limits"], {"max": 10, "used": 10})
         first = listed["subscriptions"][0]
         self.assertEqual(self.http.call("DELETE", f"/subscriptions/{first['id']}?if_version={first['version']}")[0], 204)
-        self.assertEqual(self.create("BKK", "2027-10")[0], 201)
+        self.assertEqual(self.create("BKK", ahead[10])[0], 201)
         self.assertEqual(len(self.rows()), 10)
         self.assertEqual(self.state()["quota"]["user@example.com"]["count"], 10)
 

@@ -285,18 +285,22 @@ class ResponseTests(Offline):
             self.assertEqual(out["not_enqueued"], 5)
 
     def test_16_unapproved_format_fails_closed(self):
-        """A response that passes the documented contract is still not queued while no format is
-        approved (the shipped list is empty until B6-3C)."""
-        self.assertEqual(fpl.APPROVED_FORMATS, ())
-        self.check_fails([api_ok], "partner_link_invalid:no_approved_format", formats=fpl.APPROVED_FORMATS)
+        """A response that passes the documented contract is still not queued unless its link
+        matches an approved format: with no approved format, and with the shipped list (tp.media/r
+        only) for a link on another host."""
+        self.check_fails([api_ok], "partner_link_invalid:no_approved_format", formats=())
+        self.sqs = mock.MagicMock()
+        self.check_fails([api_ok], "partner_link_invalid:unapproved_host_or_path", formats=fpl.APPROVED_FORMATS)
 
     def test_16b_unconfirmed_auth_header_never_sends(self):
-        self.assertIsNone(partnerapi.CONFIRMED_AUTH_HEADER)
+        """B6-3C: the header is confirmed (X-Access-Token); the client still refuses to send if it
+        is ever cleared."""
+        self.assertEqual(partnerapi.CONFIRMED_AUTH_HEADER, "X-Access-Token")
         api = FakeApi()
         out = runner.run_parser(dict(EVENT), settings=settings(), catalog=CATALOG, token=TOKEN,
                                 reader=effects.ListReader(self.ROWS), now=NOW, transport=lambda u, h, t: fare(),
                                 client_factory=lambda n: self.sqs, log=self.logs.append,
-                                partner={"transport": api, "formats": (link_format(fpl),)})
+                                partner={"transport": api, "auth_header": None, "formats": (link_format(fpl),)})
         self.assert_nothing_enqueued(out, "auth_method_unconfirmed")
         self.assertEqual(api.calls, [])
 
@@ -452,7 +456,7 @@ class RoundTripTests(dedup.Base):
 
     def test_round_trip_with_no_approved_format_is_blocked_without_history(self):
         (m,) = self.produce([row("user@example.com")])
-        out = self.run_msg(m, NOW + timedelta(minutes=1), d=self.consumer(npl.APPROVED_FORMATS))
+        out = self.run_msg(m, NOW + timedelta(minutes=1), d=self.consumer(()))
         self.assertEqual(out, "blocked:partner_link_invalid:no_approved_format")
         self.assertEqual((self.resend.requests, list(self.items())), ([], []))
 

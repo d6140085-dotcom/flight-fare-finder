@@ -19,12 +19,11 @@ Three layers, all fail closed (any problem -> PartnerLinkError with a data-free 
      a destination parameter that must decode to exactly the Aviasales link we built ourselves
      (so the destination is never taken from the API or from the message).
 
-APPROVED_FORMATS is EMPTY. The dashboard-generated link the owner observed
-(https://tp.media/r?campaign_id=…&marker=…&p=…&sub_id=…&trs=…&u=<destination>) is evidence of
-what the Link Generator produces, not the API's documented response format: the documentation
-shows no long-link example. A format is added only by a later reviewed change that cites a
-controlled API dry run; until then every partner link is rejected and, in partner_api mode,
-every reference-fare email is blocked.
+APPROVED_FORMATS holds exactly one format: the tp.media/r link observed in the controlled API
+dry run of 2026-12-01 (B6-3C), with campaign_id and p checked by shape only and the destination,
+marker, trs and Sub ID checked by value. The documentation shows no long-link example, so this is
+an observation, not a guarantee: anything else is rejected and, in partner_api mode, blocks the
+email. A new format is added only by a reviewed change that cites evidence.
 
 Short links (opaque destination) are never accepted: their destination can't be checked without
 following the redirect. A format must therefore carry exactly one destination parameter.
@@ -42,12 +41,14 @@ HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 TRS_RE = re.compile(r"^[0-9]{1,12}$")
 FIXED_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+DIGITS_RE = re.compile(r"^[0-9]{1,12}$")          # "digits" rule: shape only, never a fixed value
+SUB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")  # a fixed, non-personal label (fff-alert-v1)
 PRINTABLE = re.compile(r"^[\x21-\x7e]+$")        # no spaces, no control characters, ASCII only
 # Personal data and secrets never belong in a link: an address (raw or encoded), a JWT-like
 # token, or a backslash (authority confusion in some parsers).
 FORBIDDEN = ("@", "%40", "eyJ", "\\", "%5c", "%5C")
 
-RULES = ("marker", "trs", "destination", "fixed")
+RULES = ("marker", "trs", "destination", "fixed", "digits", "sub_id")
 
 
 class PartnerLinkError(ValueError):
@@ -61,8 +62,9 @@ class PartnerLinkError(ValueError):
 class LinkFormat:
     """One approved partner-link format. `params` maps every query key to a rule:
     "marker" (equals TP_MARKER), "trs" (equals the configured project id), "destination" (decodes
-    to exactly the expected Aviasales link) or ("fixed", value) (a recorded constant). Keys not
-    listed are rejected."""
+    to exactly the expected Aviasales link), "sub_id" (equals the validator's OWN configured Sub
+    ID, never a value from the message), "digits" (1-12 digits; shape only, no fixed value) or
+    ("fixed", value) (a recorded constant). Keys not listed are rejected."""
     name: str
     host: str
     path: str
@@ -70,9 +72,21 @@ class LinkFormat:
     evidence: str      # where this format was observed (a reviewed dry run), never a credential
 
 
-# Empty by design (see the module docstring): partner_api mode fails closed until a reviewed
-# change adds a format observed in a controlled API dry run.
-APPROVED_FORMATS = ()
+# B6-3C: the one format observed in the controlled API dry run of 2026-12-01 (one request; HTTP
+# 200; redacted evidence in docs/m1.4-b6-status.md section 1.5). An observation, not a documented
+# guarantee: any other host, path, parameter set or value shape is rejected, so a format change
+# fails closed until a reviewed update. campaign_id and p are checked by shape only (3 and 4
+# digits were observed; no value is assumed).
+APPROVED_FORMATS = (
+    LinkFormat(
+        name="tp-media-r-2026-12",
+        host="tp.media",
+        path="/r",
+        params=(("campaign_id", "digits"), ("marker", "marker"), ("p", "digits"),
+                ("sub_id", "sub_id"), ("trs", "trs"), ("u", "destination")),
+        evidence="B6-3C controlled Partner Links API dry run, 2026-12-01: one request, HTTP 200, "
+                 "redacted evidence in docs/m1.4-b6-status.md section 1.5"),
+)
 
 
 def validate_formats(formats):
@@ -103,9 +117,11 @@ def validate_formats(formats):
             if r == "fixed":
                 raise PartnerLinkError("format_rule_invalid")
         # an inspectable destination is mandatory (no short / opaque links) and the marker must
-        # be checked; each appears exactly once
+        # be checked; each appears exactly once; trs and sub_id at most once
         if kinds.count("destination") != 1 or kinds.count("marker") != 1:
             raise PartnerLinkError("format_needs_one_destination_and_one_marker")
+        if kinds.count("trs") > 1 or kinds.count("sub_id") > 1:
+            raise PartnerLinkError("format_rule_invalid")
     return formats
 
 
@@ -137,11 +153,12 @@ def check_url_safety(url):
     return u
 
 
-def check_format(url, *, expected_destination, marker, trs=None, formats=APPROVED_FORMATS):
+def check_format(url, *, expected_destination, marker, trs=None, sub_id=None, formats=APPROVED_FORMATS):
     """Layers B and C. Returns the name of the matching approved format. Raises PartnerLinkError.
 
     `expected_destination` is the Aviasales link built by searchlinks (marker removed): the
-    destination parameter must decode (once) to exactly this string."""
+    destination parameter must decode (once) to exactly this string. `marker`, `trs` and `sub_id`
+    come from the caller's own trusted configuration, never from the message."""
     u = check_url_safety(url)
     validate_formats(formats)
     if not formats:
@@ -180,6 +197,12 @@ def check_format(url, *, expected_destination, marker, trs=None, formats=APPROVE
                     # destination doesn't match and is rejected
                     if v != expected_destination:
                         raise PartnerLinkError("destination_mismatch")
+                elif rule == "sub_id":
+                    if not (isinstance(sub_id, str) and SUB_ID_RE.match(sub_id)) or v != sub_id:
+                        raise PartnerLinkError("sub_id_mismatch")
+                elif rule == "digits":
+                    if not DIGITS_RE.match(v):
+                        raise PartnerLinkError(f"malformed_{key}" if KEY_RE.match(key) else "malformed_value")
                 elif v != rule[1]:
                     raise PartnerLinkError("fixed_value_mismatch")
         except PartnerLinkError as e:
@@ -200,6 +223,15 @@ def expected_destination(direct_url, marker):
     if pairs != [("marker", marker)]:
         raise PartnerLinkError("no_expected_destination")
     return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, "", ""))
+
+
+# The success-response fields we accept. Documented: code, status, result{trs, marker, shorten,
+# links[{url, code, partner_url}]}; `message` appears in the documented failure examples;
+# `campaign_id` (integer) was observed per link in the 2026-12-01 dry run. Anything else is
+# rejected, so an unexpected response shape never yields a link.
+API_TOP_KEYS = frozenset({"code", "status", "result"})
+API_RESULT_KEYS = frozenset({"trs", "marker", "shorten", "links"})
+API_LINK_KEYS = frozenset({"url", "code", "partner_url", "message", "campaign_id"})
 
 
 def _same_id(echoed, ours):
@@ -228,11 +260,18 @@ def check_api_response(body, requested, *, marker, trs):
         raise PartnerLinkError("bad_request_list")
     if len(requested) > 10:                       # documented: at most 10 links per request
         raise PartnerLinkError("too_many_links")
+    # Only a success response is parsed; error responses (any other shape) never yield links
     if not isinstance(body, dict) or body.get("code") != "success":
         raise PartnerLinkError("api_not_success")
+    if not set(body) <= API_TOP_KEYS:
+        raise PartnerLinkError("api_unexpected_field")
+    if "status" in body and (isinstance(body["status"], bool) or body["status"] != 200):
+        raise PartnerLinkError("api_unexpected_status")
     result = body.get("result")
     if not isinstance(result, dict):
         raise PartnerLinkError("api_no_result")
+    if set(result) != API_RESULT_KEYS:
+        raise PartnerLinkError("api_unexpected_field" if set(result) - API_RESULT_KEYS else "api_missing_field")
     if not marker or not _same_id(result.get("marker"), marker):
         raise PartnerLinkError("api_marker_mismatch")
     if not trs or not _same_id(result.get("trs"), trs):
@@ -246,6 +285,12 @@ def check_api_response(body, requested, *, marker, trs):
     for item in links:
         if not isinstance(item, dict):
             raise PartnerLinkError("api_link_shape")
+        if not set(item) <= API_LINK_KEYS:
+            raise PartnerLinkError("api_unexpected_field")
+        if "campaign_id" in item:
+            cid = item["campaign_id"]
+            if isinstance(cid, bool) or not isinstance(cid, int) or not 1 <= cid < 10 ** 12:
+                raise PartnerLinkError("api_malformed_campaign_id")
         src, code, partner = item.get("url"), item.get("code"), item.get("partner_url")
         if src not in requested or src in out:
             raise PartnerLinkError("api_unexpected_url")

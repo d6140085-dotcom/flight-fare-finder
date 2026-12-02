@@ -15,18 +15,14 @@ enqueues anything:
 
 Any failure -> PartnerLinkUnavailable(reason) -> the parser enqueues NOTHING for that offer (no
 partial queue, no direct-marker fallback) and the next scheduled fare check tries again.
-APPROVED_FORMATS is empty until B6-3C, so step 3 always fails today: no message is enqueued in
-partner_api mode.
+APPROVED_FORMATS holds only the tp.media/r format observed in the B6-3C dry run; partner_api
+stays disabled by default and nothing here is deployed.
 
-PENDING OFFICIAL CONFIRMATION, deliberately not guessed:
-  - the authentication header: the documentation says an API token is required but doesn't name
-    the header. CONFIRMED_AUTH_HEADER is None, so the client refuses to send (reason
-    `auth_method_unconfirmed`) unless a caller injects a header name (tests only). B6-3C sets it
-    from a written confirmation or a controlled dry run.
-  - trs/marker types: the documentation's request and response examples show unquoted JSON
-    numbers, so we send integers (config refuses values with a leading zero). Whether the API
-    also accepts strings is not documented.
-  - the rate-limit (429) response body, link lifetime, reuse/caching and determinism.
+CONFIRMED (B6-3C): the API token goes in the X-Access-Token header (Travelpayouts Support,
+tickets #257588/#258173, and the 2026-12-01 dry run); links don't expire and may be reused
+(Support). trs/marker are sent as JSON numbers, as documented and as observed (integers echoed);
+values with a leading zero are refused rather than altered. Still not documented: string ids, the
+429 body, determinism.
 
 Never logged: the token, marker, trs, destination or partner link (reason codes only).
 """
@@ -39,7 +35,9 @@ import urllib.request
 from . import months, partnerlinks, searchlinks
 
 API_URL = "https://api.travelpayouts.com/links/v1/create"
-CONFIRMED_AUTH_HEADER = None          # pending official confirmation (see module docstring)
+# Confirmed by Travelpayouts Support (tickets #257588/#258173, 2026-11-28) and by the controlled
+# dry run of 2026-12-01. The client still refuses to send if this is ever cleared.
+CONFIRMED_AUTH_HEADER = "X-Access-Token"
 REQUEST_TIMEOUT_SECONDS = 5           # per attempt
 RETRY_DELAY_SECONDS = 1               # one retry, fixed delay, no backoff
 MAX_ATTEMPTS = 2
@@ -161,7 +159,8 @@ def approved_partner_link(body, *, token, marker, trs, sub_id, formats=None, tra
     url = create_link(destination, token=token, marker=marker, trs=trs, sub_id=sub_id, transport=transport,
                       auth_header=auth_header, sleep=sleep, remaining_ms=remaining_ms)
     try:
-        partnerlinks.check_format(url, expected_destination=destination, marker=marker, trs=trs, formats=formats)
+        partnerlinks.check_format(url, expected_destination=destination, marker=marker, trs=trs, sub_id=sub_id,
+                                  formats=formats)
     except partnerlinks.PartnerLinkError as e:
         raise PartnerLinkUnavailable(f"partner_link_invalid:{e.reason}") from None
     return url
