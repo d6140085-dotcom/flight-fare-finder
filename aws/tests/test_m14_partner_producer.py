@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(AWS / "lambdas" / "flight-fare-check"))
-from farecheck import config, effects, partnerapi, partnerlinks as fpl, runner, searchlinks as fsl  # noqa: E402
+from farecheck import config, effects, partnerapi, partnerlinks as fpl, ratelimit, runner, searchlinks as fsl  # noqa: E402
 
 dedup = importlib.import_module(f"{__package__}.test_m14_notify_dedup" if __package__ else "test_m14_notify_dedup")
 if dedup.AVAILABLE:
@@ -95,9 +95,24 @@ def row(email, target=9000, **kw):
     return r
 
 
+class AllowLimiter:
+    """Test stand-in for ratelimit.RateLimiter that always grants (the real limiter is tested in
+    test_m14_partner_ratelimit.py). Counts acquisitions."""
+    def __init__(self):
+        self.acquired = 0
+
+    def acquire(self):
+        self.acquired += 1
+        return ratelimit.Permit(window=0, acquired_mono=0.0)
+
+    def use(self, permit):
+        permit.used = True
+        return True
+
+
 def settings(mode="partner_api", **kw):
     base = dict(mode="live", fare_api="v3", fetch_usd=False, message_version=2, queue_url="https://sqs.example.test/q",
-                affiliate_link_mode=mode, tp_marker=MARKER, tp_trs=TRS)
+                affiliate_link_mode=mode, tp_marker=MARKER, tp_trs=TRS, partner_state_table="partner_link_state")
     base.update(kw)
     return config.Settings(**base)
 
@@ -117,8 +132,9 @@ class Offline(unittest.TestCase):
     def run_parser(self, rows, api=None, s=None, formats="approved", fare_body=None, remaining_ms=None, sleep=None):
         self.api = api if api is not None else FakeApi()
         self.sleeps = []
+        self.limiter = AllowLimiter()
         partner = {"transport": self.api, "auth_header": HEADER, "sleep": sleep or self.sleeps.append,
-                   "formats": (link_format(fpl),) if formats == "approved" else formats}
+                   "formats": (link_format(fpl),) if formats == "approved" else formats, "limiter": self.limiter}
         return runner.run_parser(dict(EVENT), settings=s or settings(), catalog=CATALOG, token=TOKEN,
                                  reader=effects.ListReader(rows), now=NOW,
                                  transport=lambda url, headers, timeout: fare_body or fare(),
@@ -183,7 +199,7 @@ class FlowTests(Offline):
         out = runner.run_parser(dict(EVENT, dry_run=True), settings=settings(), catalog=CATALOG, token=TOKEN,
                                 reader=effects.ListReader([row("a@example.com")]), now=NOW,
                                 transport=lambda u, h, t: fare(), client_factory=lambda n: self.sqs,
-                                log=self.logs.append, partner={"transport": FakeApi(), "auth_header": HEADER})
+                                log=self.logs.append, partner={"transport": FakeApi(), "auth_header": HEADER, "limiter": AllowLimiter()})
         self.assertTrue(out["dry_run"])
         self.sqs.send_message.assert_not_called()
         self.assertTrue(any("never called in dry run" in x for x in self.logs))
@@ -300,7 +316,8 @@ class ResponseTests(Offline):
         out = runner.run_parser(dict(EVENT), settings=settings(), catalog=CATALOG, token=TOKEN,
                                 reader=effects.ListReader(self.ROWS), now=NOW, transport=lambda u, h, t: fare(),
                                 client_factory=lambda n: self.sqs, log=self.logs.append,
-                                partner={"transport": api, "auth_header": None, "formats": (link_format(fpl),)})
+                                partner={"transport": api, "auth_header": None, "formats": (link_format(fpl),),
+                                         "limiter": AllowLimiter()})
         self.assert_nothing_enqueued(out, "auth_method_unconfirmed")
         self.assertEqual(api.calls, [])
 
@@ -328,7 +345,7 @@ class UnitTests(Offline):
             with self.subTest(month), self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:
                 partnerapi.approved_partner_link(self.body(month=month), token=TOKEN, marker=MARKER, trs=TRS,
                                                  sub_id="fff-alert-v1", transport=api, auth_header=HEADER,
-                                                 formats=(link_format(fpl),))
+                                                 formats=(link_format(fpl),), limiter=AllowLimiter())
             self.assertIn(e.exception.reason, ("fare_outside_subscribed_month", "invalid_subscribed_month"))
         with self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:            # v1 shape: no as_of/month
             partnerapi.expected_destination(self.body(month=None, as_of=None), marker=MARKER)
@@ -346,7 +363,8 @@ class UnitTests(Offline):
         self.assertEqual(config.Settings().affiliate_link_mode, "disabled")
         env = {"FARECHECK_MODE": "live", "NOTIFY_MESSAGE_VERSION": "2"}
         self.assertEqual(config.Settings.from_env(env).affiliate_link_mode, "disabled")
-        s = config.Settings.from_env(dict(env, AFFILIATE_LINK_MODE="partner_api", TP_MARKER=MARKER, TP_TRS=TRS))
+        s = config.Settings.from_env(dict(env, AFFILIATE_LINK_MODE="partner_api", TP_MARKER=MARKER, TP_TRS=TRS,
+                                          PARTNER_STATE_TABLE="partner_link_state"))
         self.assertEqual((s.affiliate_link_mode, s.partner_sub_id), ("partner_api", "fff-alert-v1"))
         self.assertNotIn(MARKER, repr(s))
         self.assertNotIn(TRS, repr(s))
@@ -438,7 +456,7 @@ class RoundTripTests(dedup.Base):
         runner.run_parser(dict(EVENT), settings=settings(), catalog=CATALOG, token=TOKEN, reader=effects.ListReader(rows),
                           now=NOW, transport=lambda u, h, t: fare(), client_factory=lambda n: sqs, log=lambda m: None,
                           partner={"transport": api, "auth_header": HEADER, "sleep": lambda s: None,
-                                   "formats": (link_format(fpl),)})
+                                   "formats": (link_format(fpl),), "limiter": AllowLimiter()})
         return [json.loads(c.kwargs["MessageBody"]) for c in sqs.send_message.call_args_list]
 
     def consumer(self, formats):
