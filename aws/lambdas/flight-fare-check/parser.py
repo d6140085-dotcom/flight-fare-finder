@@ -10,17 +10,30 @@ Handler: parser.handler. NOT DEPLOYED (docs/m1.4-plan.md Phase 2A).
 from datetime import datetime, timezone
 
 import boto3
+from botocore.config import Config
 
 from farecheck import config, effects, runner
 
 _token = None
+
+# One conditional update per permit: short timeouts and no SDK retry (a retried update could be
+# applied twice; an unknown outcome fails closed as rate_acquire_unknown instead)
+_DDB_CONFIG = Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 1, "mode": "standard"})
+
+
+def make_client(service):
+    return boto3.client(service, config=_DDB_CONFIG) if service == "dynamodb" else boto3.client(service)
 
 
 def handler(event, context):
     global _token
     settings = config.Settings.from_env()          # ConfigError before any AWS client
     dry_run = settings.dry_run or event.get("dry_run") is True
-    factory = effects.guarded_factory(boto3.client, {"ssm"} if dry_run else {"ssm", "sqs"})
+    # B6-3D: DynamoDB (the rate-limit counter) only in live partner_api mode
+    allowed = {"ssm"} if dry_run else {"ssm", "sqs"}
+    if not dry_run and settings.affiliate_link_mode == "partner_api":
+        allowed = allowed | {"dynamodb"}
+    factory = effects.guarded_factory(make_client, allowed)
     if _token is None:
         _token = effects.get_token(settings.tp_param, factory)
     table = effects.ReadOnlyTable(boto3.resource("dynamodb").Table("subscriptions"))

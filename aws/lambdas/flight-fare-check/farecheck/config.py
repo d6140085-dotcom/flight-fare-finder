@@ -25,6 +25,7 @@ LINK_MODES = ("disabled", "direct", "partner_api")
 MARKER_RE = re.compile(r"^[1-9][0-9]{2,11}$")   # searchlinks.MARKER_RE, without a leading zero
 TRS_RE = re.compile(r"^[1-9][0-9]{0,11}$")      # partnerlinks.TRS_RE, without a leading zero
 SUB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")  # fixed, non-personal (never a user or subscription id)
+TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")  # = ratelimit.TABLE_RE
 
 
 class ConfigError(ValueError):
@@ -109,6 +110,8 @@ class Settings:
     tp_marker: str = field(default=None, repr=False)   # TP_MARKER (partner_api only; never logged)
     tp_trs: str = field(default=None, repr=False)      # TP_TRS (partner_api only; never logged)
     partner_sub_id: str = "fff-alert-v1"    # PARTNER_SUB_ID: fixed Sub ID, no personal data
+    partner_state_table: str = None         # PARTNER_STATE_TABLE: rate-limit counters (partner_api only; B6-3D)
+    partner_rate_budget: int = 30           # PARTNER_RATE_BUDGET: permits per 60 s window, 1-30 (partner_api only)
 
     def __post_init__(self):
         if self.affiliate_link_mode not in LINK_MODES:
@@ -121,6 +124,12 @@ class Settings:
                 raise ConfigError("AFFILIATE_LINK_MODE=partner_api requires a valid TP_MARKER")
             if not TRS_RE.match(self.tp_trs or ""):
                 raise ConfigError("AFFILIATE_LINK_MODE=partner_api requires a valid TP_TRS")
+            # B6-3D: the global rate limiter is mandatory in partner_api; it can't be configured away
+            if not isinstance(self.partner_state_table, str) or not TABLE_RE.match(self.partner_state_table):
+                raise ConfigError("AFFILIATE_LINK_MODE=partner_api requires a valid PARTNER_STATE_TABLE")
+            if (isinstance(self.partner_rate_budget, bool) or not isinstance(self.partner_rate_budget, int)
+                    or not 1 <= self.partner_rate_budget <= 30):
+                raise ConfigError("PARTNER_RATE_BUDGET must be an integer from 1 to 30")
             if self.message_version != 2:
                 # the notification rebuilds the destination from the message's as_of and month;
                 # v1 messages have neither, so producer and consumer could disagree
@@ -153,4 +162,15 @@ class Settings:
                    affiliate_link_mode=(env.get("AFFILIATE_LINK_MODE") or "disabled").strip().lower(),
                    tp_marker=(env.get("TP_MARKER") or "").strip() or None,
                    tp_trs=(env.get("TP_TRS") or "").strip() or None,
-                   partner_sub_id=(env.get("PARTNER_SUB_ID") or "fff-alert-v1").strip())
+                   partner_sub_id=(env.get("PARTNER_SUB_ID") or "fff-alert-v1").strip(),
+                   partner_state_table=(env.get("PARTNER_STATE_TABLE") or "").strip() or None,
+                   partner_rate_budget=_budget(env.get("PARTNER_RATE_BUDGET")))
+
+
+def _budget(raw):
+    """PARTNER_RATE_BUDGET: unset -> 30; digits -> that integer (range-checked in partner_api);
+    anything else -> an invalid marker value that partner_api rejects (never a silent default)."""
+    if raw is None or not str(raw).strip():
+        return 30
+    raw = str(raw).strip()
+    return int(raw) if raw.isdigit() else -1

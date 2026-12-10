@@ -201,7 +201,8 @@ class TrustBoundaryRoundTripTests(dedup.Base):
         runner.run_parser(dict(prod.EVENT), settings=prod.settings(**(settings_kw or {})), catalog=prod.CATALOG,
                           token=prod.TOKEN, reader=effects.ListReader([prod.row("user@example.com")]), now=prod.NOW,
                           transport=lambda u, h, t: prod.fare(), client_factory=lambda n: sqs, log=lambda m: None,
-                          partner={"transport": prod.FakeApi(api or tp_api(sub_id=None)), "sleep": lambda s: None})
+                          partner={"transport": prod.FakeApi(api or tp_api(sub_id=None)), "sleep": lambda s: None,
+                                   "limiter": prod.AllowLimiter()})
         return [json.loads(c.kwargs["MessageBody"]) for c in sqs.send_message.call_args_list]
 
     def consumer(self, sub_id=SUB):
