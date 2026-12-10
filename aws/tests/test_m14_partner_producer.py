@@ -120,7 +120,7 @@ class NullCache:
         self.lookups += 1
         return None, None
 
-    def store(self, request, partner_url, depart_date, previous):
+    def store(self, request, partner_url, previous):
         self.stores += 1
         return partner_url
 

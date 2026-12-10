@@ -174,8 +174,10 @@ def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, cac
     destination = expected_destination(body, marker=marker, links_config=links_config, catalog=catalog)
     if cache is None:
         raise PartnerLinkUnavailable("cache_config_invalid")              # no path around the cache
-    request = linkcache.Request(destination=destination, marker=marker, trs=trs, sub_id=sub_id, formats=formats)
+    fare = body.get("cheapest") or {}
     try:
+        request = linkcache.for_offer(destination, fare.get("depart_date"), fare.get("return_date"),
+                                      marker=marker, trs=trs, sub_id=sub_id, formats=formats)
         hit, previous = cache.lookup(request)
     except linkcache.CacheError as e:
         raise PartnerLinkUnavailable(e.reason) from None
@@ -190,6 +192,6 @@ def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, cac
     except partnerlinks.PartnerLinkError as e:
         raise PartnerLinkUnavailable(f"partner_link_invalid:{e.reason}") from None
     try:
-        return cache.store(request, url, (body.get("cheapest") or {}).get("depart_date"), previous)
+        return cache.store(request, url, previous)
     except linkcache.CacheError as e:
         raise PartnerLinkUnavailable(e.reason) from None

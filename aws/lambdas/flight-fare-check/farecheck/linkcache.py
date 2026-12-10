@@ -7,12 +7,18 @@ confirmed that API-generated links don't expire and may be reused for the same i
 Key (no credential, no raw marker in the partition key):
 
     pk = "link#v1#" + sha256(canonical JSON of
-           ["fff-partner-link", SCHEMA, destination, marker, trs, sub_id, format_version]).hex
+           ["fff-partner-link", SCHEMA, destination, depart_day, return_day, marker, trs, sub_id,
+            [sorted approved format names]]).hex
     canonical JSON = json.dumps(..., separators=(",", ":"), ensure_ascii=False), UTF-8
 
-`destination` is the exact Aviasales URL built by searchlinks (it encodes route, dates and
-passengers); `format_version` is the sorted names of the approved link formats. Any difference in
-destination, marker, trs, Sub ID or approved formats gives a different key.
+`destination` is the exact Aviasales URL built by searchlinks (route, DDMM dates, passengers).
+Its path has NO YEAR, so the full ISO departure and return dates are part of the key too: the
+same day/month one year apart is a different itinerary and never shares a record. The approved
+format NAMES are the format version: any material change to an approved format's rules
+(host, path, keys or value rules) MUST come with a new format name, which gives new keys (every
+hit is also revalidated against the current rules, so a missed rename fails closed rather than
+serving a link the current rules reject). Any difference in destination, dates, marker, trs,
+Sub ID or approved formats gives a different key.
 
 Record attributes (exactly these): pk (S), schema (N = SCHEMA), destination (S), sub_id (S),
 format (S), partner_url (S), expires_at (N, epoch s), created_at (N, epoch s), rev (S, random per
@@ -58,7 +64,8 @@ EXPIRY_DAYS_AFTER_DEPARTURE = 7
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
 ATTRIBUTES = {"pk": "S", "schema": "N", "destination": "S", "sub_id": "S", "format": "S",
               "partner_url": "S", "expires_at": "N", "created_at": "N", "rev": "S"}
-REASONS = ("cache_store_unavailable", "cache_write_unknown", "cache_winner_invalid", "cache_config_invalid")
+REASONS = ("cache_store_unavailable", "cache_write_unknown", "cache_winner_invalid", "cache_config_invalid",
+           "cache_itinerary_invalid")
 NOT_APPLIED_CODES = frozenset({
     "ProvisionedThroughputExceededException", "ThrottlingException", "RequestLimitExceeded",
     "ServiceUnavailable", "ResourceNotFoundException", "AccessDeniedException",
@@ -76,21 +83,51 @@ class CacheError(Exception):
 @dataclass(frozen=True)
 class Request:
     """What a cached link must match: all from the caller's own trusted configuration and the
-    destination it built itself, never from the API response or a message."""
+    destination and itinerary dates it validated itself, never from the API response.
+    `depart_day`/`return_day` are ISO dates (YYYY-MM-DD)."""
     destination: str
+    depart_day: str
+    return_day: str
     marker: str
     trs: str
     sub_id: str
     formats: tuple
 
+    def __post_init__(self):
+        for day in (self.depart_day, self.return_day):
+            if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) \
+                    or searchlinks.parse_day(day) is None:
+                raise CacheError("cache_itinerary_invalid")
+        if self.return_day < self.depart_day:
+            raise CacheError("cache_itinerary_invalid")
+
+    @property
+    def format_names(self):
+        return sorted(f.name for f in self.formats)
+
     @property
     def format_version(self):
-        return ",".join(sorted(f.name for f in self.formats))
+        return ",".join(self.format_names)          # stored/compared attribute; the key uses the list
+
+    @property
+    def expires_at(self):
+        return expiry_for(self.depart_day)
+
+
+def for_offer(destination, depart_date, return_date, *, marker, trs, sub_id, formats):
+    """Request from the offer's own fare dates (ISO date or date-time; the local calendar date is
+    used, as for the destination). Unparseable dates: cache_itinerary_invalid."""
+    days = [searchlinks.parse_day(v) for v in (depart_date, return_date)]
+    if None in days:
+        raise CacheError("cache_itinerary_invalid")
+    return Request(destination=destination, depart_day=days[0].isoformat(), return_day=days[1].isoformat(),
+                   marker=marker, trs=trs, sub_id=sub_id, formats=tuple(formats))
 
 
 def canonical(request):
-    return json.dumps(["fff-partner-link", SCHEMA, request.destination, request.marker, request.trs,
-                       request.sub_id, request.format_version], separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(["fff-partner-link", SCHEMA, request.destination, request.depart_day, request.return_day,
+                       request.marker, request.trs, request.sub_id, request.format_names],
+                      separators=(",", ":"), ensure_ascii=False)
 
 
 def cache_key(request):
@@ -101,7 +138,7 @@ def expiry_for(depart_date):
     """Departure date + 7 days, 00:00 UTC, as epoch seconds (logical expiry and TTL cleanup)."""
     day = searchlinks.parse_day(depart_date)
     if day is None:
-        raise CacheError("cache_config_invalid")
+        raise CacheError("cache_itinerary_invalid")
     at = datetime(day.year, day.month, day.day, tzinfo=timezone.utc) + timedelta(days=EXPIRY_DAYS_AFTER_DEPARTURE)
     return int(at.timestamp())
 
@@ -158,14 +195,14 @@ class LinkCache:
         link = valid_link(item, key, request, self._wall())
         return (link, None) if link else (None, item)
 
-    def store(self, request, partner_url, depart_date, previous):
+    def store(self, request, partner_url, previous):
         """Write our validated `partner_url` (first writer wins / compare-and-swap on `previous`)
         and return the link the cache now holds for `request`: ours, or a validated winner's."""
         key, now = cache_key(request), int(self._wall())
         rev = self._new_rev()
         item = {"pk": {"S": key}, "schema": {"N": str(SCHEMA)}, "destination": {"S": request.destination},
                 "sub_id": {"S": request.sub_id}, "format": {"S": request.format_version},
-                "partner_url": {"S": partner_url}, "expires_at": {"N": str(expiry_for(depart_date))},
+                "partner_url": {"S": partner_url}, "expires_at": {"N": str(request.expires_at)},
                 "created_at": {"N": str(now)}, "rev": {"S": rev}}
         if valid_link(item, key, request, now) != partner_url:
             raise CacheError("cache_config_invalid")      # never write what we wouldn't accept on read

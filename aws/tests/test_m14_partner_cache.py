@@ -53,7 +53,8 @@ DEST = partnerapi.expected_destination(body(), marker=MARKER)
 
 
 def request(**kw):
-    v = dict(destination=DEST, marker=MARKER, trs=TRS, sub_id=SUB, formats=fpl.APPROVED_FORMATS)
+    v = dict(destination=DEST, depart_day="2026-12-11", return_day="2026-12-18", marker=MARKER, trs=TRS, sub_id=SUB,
+             formats=fpl.APPROVED_FORMATS)
     v.update(kw)
     return linkcache.Request(**v)
 
@@ -158,8 +159,8 @@ class KeyTests(unittest.TestCase):
 
     def test_canonical_encoding_is_exact(self):
         self.assertEqual(linkcache.canonical(request()),
-                         json.dumps(["fff-partner-link", 1, DEST, MARKER, TRS, SUB, "tp-media-r-2026-12"],
-                                    separators=(",", ":")))
+                         json.dumps(["fff-partner-link", 1, DEST, "2026-12-11", "2026-12-18", MARKER, TRS, SUB,
+                                     ["tp-media-r-2026-12"]], separators=(",", ":")))
         uni = request(destination="https://www.aviasales.com/search/é")
         self.assertIn("é", linkcache.canonical(uni))                     # UTF-8, not \\u escapes
         self.assertEqual(linkcache.cache_key(uni), linkcache.cache_key(request(destination=uni.destination)))
@@ -170,6 +171,9 @@ class KeyTests(unittest.TestCase):
             "base": request(),
             "destination (other itinerary)": request(destination=DEST.replace("TPE1112", "TPE1212")),
             "passengers": request(destination=DEST + "2"),
+            "departure year": request(depart_day="2027-12-11", return_day="2027-12-18"),
+            "return year": request(return_day="2027-12-18"),
+            "return day": request(return_day="2026-12-19"),
             "marker (other project)": request(marker="100002"),
             "trs (other project)": request(trs="200003"),
             "sub_id": request(sub_id="fff-alert-v2"),
@@ -183,14 +187,60 @@ class KeyTests(unittest.TestCase):
         a = request(marker="1001", trs="12002")
         b = request(marker="10011", trs="2002")
         self.assertNotEqual(linkcache.cache_key(a), linkcache.cache_key(b))
+        f = lambda name: dataclasses.replace(fpl.APPROVED_FORMATS[0], name=name)
+        self.assertNotEqual(linkcache.cache_key(request(formats=(f("a,b"),))),          # names are a JSON list
+                            linkcache.cache_key(request(formats=(f("a"), f("b")))))
+
+    def test_same_ddmm_one_year_apart_never_shares_a_record(self):
+        """Aviasales' path has no year. Reproduces the overlap found in review: on 2026-12-14 a
+        2027-12-11..13 fare builds the same destination as 2026-12-11..13, whose record is still
+        logically valid until 2026-12-18. The dates in the key keep them apart."""
+        mk = lambda as_of, dep, ret, month: body(as_of=as_of, month=month,
+                                                 cheapest={"price": 8000, "currency": "TWD", "airline": "BR",
+                                                           "depart_date": dep, "return_date": ret})
+        old = mk("2026-12-01T01:00:00Z", "2026-12-11", "2026-12-13", "2026-12")
+        new = mk("2026-12-14T01:00:00Z", "2027-12-11", "2027-12-13", "2027-12")
+        self.assertEqual(partnerapi.expected_destination(old, marker=MARKER),
+                         partnerapi.expected_destination(new, marker=MARKER))          # identical URL
+        store = Store()
+        now = datetime(2026, 12, 14, 1, tzinfo=timezone.utc).timestamp()
+        get(store, c=cache(store, now=now), body=old, transport=prod.FakeApi(api("111")))
+        tr = prod.FakeApi(api("222"))
+        got = get(store, c=cache(store, now=now), body=new, transport=tr)
+        self.assertEqual((len(tr.calls), len(store.links)), (1, 2))                    # a miss, not a hit
+        exp = {i["expires_at"]["N"] for i in store.links.values()}
+        self.assertEqual(exp, {str(int(datetime(2026, 12, 18, tzinfo=timezone.utc).timestamp())),
+                               str(int(datetime(2027, 12, 18, tzinfo=timezone.utc).timestamp()))})
+        self.assertIn("campaign_id=222", got)
+
+    def test_request_dates_are_strict(self):
+        for kw in (dict(depart_day="2026-12-32"), dict(depart_day="20261211"), dict(depart_day=None),
+                   dict(return_day="2026-12-10"), dict(depart_day="2026-12-11T00:00:00Z")):
+            with self.subTest(kw), self.assertRaises(linkcache.CacheError) as e:
+                request(**kw)
+            self.assertEqual(e.exception.reason, "cache_itinerary_invalid")
+        r = linkcache.for_offer(DEST, DEPART, "2026-12-18T19:00:00+09:00", marker=MARKER, trs=TRS, sub_id=SUB,
+                                formats=fpl.APPROVED_FORMATS)
+        self.assertEqual((r.depart_day, r.return_day), ("2026-12-11", "2026-12-18"))     # local calendar date
+        for dep, ret in ((None, "2026-12-18"), ("2026-12-11", ""), ("11/12/2026", "2026-12-18")):
+            with self.subTest(dep), self.assertRaises(linkcache.CacheError) as e:
+                linkcache.for_offer(DEST, dep, ret, marker=MARKER, trs=TRS, sub_id=SUB, formats=fpl.APPROVED_FORMATS)
+            self.assertEqual(e.exception.reason, "cache_itinerary_invalid")
 
     def test_expiry_is_departure_plus_7_days_utc(self):
+        utc = lambda *a: int(datetime(*a, tzinfo=timezone.utc).timestamp())
         self.assertEqual(linkcache.expiry_for(DEPART), EXPIRES)
         self.assertEqual(linkcache.expiry_for("2026-12-11"), EXPIRES)
-        for bad in (None, "", "11/12/2026", "2026-13-01"):
+        self.assertEqual(linkcache.expiry_for("2026-12-28"), utc(2027, 1, 4))           # year rollover
+        self.assertEqual(linkcache.expiry_for("2028-02-26"), utc(2028, 3, 4))           # leap year
+        # the departure's LOCAL calendar date, then 00:00 UTC (+7 days): explicit, offset-independent
+        self.assertEqual(linkcache.expiry_for("2026-12-11T23:30:00-10:00"), EXPIRES)
+        self.assertEqual(linkcache.expiry_for("2026-12-11T00:10:00+14:00"), EXPIRES)
+        self.assertEqual(request(depart_day="2026-12-28", return_day="2027-01-04").expires_at, utc(2027, 1, 4))
+        for bad in (None, "", "11/12/2026", "2026-13-01", "2026-02-30"):
             with self.subTest(bad), self.assertRaises(linkcache.CacheError) as e:
                 linkcache.expiry_for(bad)
-            self.assertEqual(e.exception.reason, "cache_config_invalid")
+            self.assertEqual(e.exception.reason, "cache_itinerary_invalid")
 
 
 class HitMissTests(unittest.TestCase):
@@ -264,7 +314,7 @@ class HitMissTests(unittest.TestCase):
     def test_store_refuses_to_write_a_link_it_would_reject(self):
         store = Store()
         with self.assertRaises(linkcache.CacheError) as e:
-            cache(store).store(request(), link(sub_id="other"), DEPART, None)
+            cache(store).store(request(), link(sub_id="other"), None)
         self.assertEqual((e.exception.reason, store.puts), ("cache_config_invalid", 0))
 
 
@@ -617,14 +667,14 @@ class DynamoDbLocalTests(unittest.TestCase):
         c = self.c(["a"])
         self.assertEqual(c.lookup(r), (None, None))
         url = link(dest=r.destination)
-        self.assertEqual(c.store(r, url, DEPART, None), url)
+        self.assertEqual(c.store(r, url, None), url)
         self.assertEqual(c.lookup(r), (url, None))
 
     def test_first_writer_wins_with_all_old(self):
         r = self.req(2)
         a, b = link("111", dest=r.destination), link("222", dest=r.destination)
-        self.assertEqual(self.c(["a"]).store(r, a, DEPART, None), a)
-        self.assertEqual(self.c(["b"]).store(r, b, DEPART, None), a)     # loser gets the validated winner
+        self.assertEqual(self.c(["a"]).store(r, a, None), a)
+        self.assertEqual(self.c(["b"]).store(r, b, None), a)     # loser gets the validated winner
         self.assertEqual(self.c([]).lookup(r)[0], a)
 
     def test_cas_replacement_and_stale_cas(self):
@@ -634,10 +684,10 @@ class DynamoDbLocalTests(unittest.TestCase):
         hit, prev = self.c([]).lookup(r)
         self.assertIsNone(hit)
         new = link("333", dest=r.destination)
-        self.assertEqual(self.c(["n1"]).store(r, new, DEPART, prev), new)
+        self.assertEqual(self.c(["n1"]).store(r, new, prev), new)
         with self.assertRaises(linkcache.CacheError) as e:             # stale CAS on an invalid record
             self.client.put_item(TableName=self.table, Item={"pk": {"S": key}, "rev": {"S": "n2"}})
-            self.c(["n3"]).store(r, link("444", dest=r.destination), DEPART, {"rev": {"S": "n1"}})
+            self.c(["n3"]).store(r, link("444", dest=r.destination), {"rev": {"S": "n1"}})
         self.assertEqual(e.exception.reason, "cache_winner_invalid")
         self.assertEqual(self.client.get_item(TableName=self.table, Key={"pk": {"S": key}})["Item"]["rev"], {"S": "n2"})
 
@@ -647,7 +697,7 @@ class DynamoDbLocalTests(unittest.TestCase):
         self.client.put_item(TableName=self.table, Item={"pk": {"S": key}})
         _, prev = self.c([]).lookup(r)
         new = link("555", dest=r.destination)
-        self.assertEqual(self.c(["z"]).store(r, new, DEPART, prev), new)
+        self.assertEqual(self.c(["z"]).store(r, new, prev), new)
 
 
 if __name__ == "__main__":
