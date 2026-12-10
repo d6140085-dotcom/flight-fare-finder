@@ -33,6 +33,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 sys.path.insert(0, str(AWS / "lambdas" / "flight-fare-check"))
 from farecheck import config, effects, partnerapi, partnerlinks as fpl, ratelimit, runner, searchlinks as fsl  # noqa: E402
 
@@ -142,7 +143,7 @@ class Offline(unittest.TestCase):
             p = mock.patch.object(target, attr, no_network)
             p.start()
             self.addCleanup(p.stop)
-        self.logs, self.sqs = [], mock.MagicMock()
+        self.logs, self.sqs = [], sqs_fake.client()
 
     def run_parser(self, rows, api=None, s=None, formats="approved", fare_body=None, remaining_ms=None, sleep=None):
         self.api = api if api is not None else FakeApi()
@@ -203,7 +204,7 @@ class FlowTests(Offline):
     def test_18_disabled_and_direct_modes_are_unchanged(self):
         for mode in ("disabled", "direct"):
             with self.subTest(mode):
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 out = self.run_parser([row("a@example.com")], s=settings(mode=mode))
                 self.assertEqual(self.api.calls, [])
                 self.assertEqual(out["matched"], 1)
@@ -250,26 +251,26 @@ class ResponseTests(Offline):
         }
         for reason, fn in cases.items():
             with self.subTest(reason):
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 self.check_fails([self.mutate(fn)], reason)
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([self.mutate(lambda r, q: r["result"]["links"][0].update(partner_url=123))],
                          "api_no_partner_url")
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails(["not an object"], "api_not_success")
 
     def test_07_mismatched_marker_or_trs(self):
         self.check_fails([self.mutate(lambda r, q: r["result"].update(marker=111111))], "api_marker_mismatch")
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([self.mutate(lambda r, q: r["result"].update(trs=222222))], "api_trs_mismatch")
 
     def test_08_mismatched_destination(self):
         self.check_fails([self.mutate(lambda r, q: r["result"]["links"][0].update(url="https://www.aviasales.com/"))],
                          "api_unexpected_url")
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         other = partner_url("https://www.aviasales.com/search/TPE1112OKA18121")
         self.check_fails([lambda req: api_ok(req, url=other)], "partner_link_invalid:destination_mismatch")
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([lambda req: api_ok(req, url=partner_url(req["links"][0]["url"], marker="111111"))],
                          "partner_link_invalid:marker_mismatch")
 
@@ -281,27 +282,27 @@ class ResponseTests(Offline):
     def test_10_http_400_and_401_are_not_retried(self):
         for status in (400, 401, 403, 404):
             with self.subTest(status):
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 self.check_fails([partnerapi.HttpError(status)], f"http_{status}")
                 self.assertEqual(self.sleeps, [])
 
     def test_11_429_and_5xx_retry_once(self):
         for status in (429, 500, 502, 503):
             with self.subTest(status):
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 out = self.run_parser(self.ROWS, api=FakeApi(partnerapi.HttpError(status), api_ok))
                 self.assertEqual((len(self.api.calls), self.sleeps, out["matched"]), (2, [1], 2))
                 self.assertEqual(len({b["aviasales_partner_url"] for b in self.enqueued()}), 1)
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 self.check_fails([partnerapi.HttpError(status), partnerapi.HttpError(status), api_ok],
                                  f"http_{status}", calls=2)
 
     def test_12_timeout_and_bounded_retry(self):
         out = self.run_parser(self.ROWS, api=FakeApi(TimeoutError(), api_ok))
         self.assertEqual((len(self.api.calls), out["matched"]), (2, 2))
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([TimeoutError(), OSError("reset"), api_ok], "unavailable", calls=2)
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([TimeoutError(), api_ok], "unavailable_no_time_to_retry", calls=1, remaining_ms=lambda: 14_999)
         self.assertEqual(self.sleeps, [])
 
@@ -310,7 +311,7 @@ class ResponseTests(Offline):
         recipients of the offer, and no message without the link is ever sent."""
         for answers in ([partnerapi.HttpError(500), partnerapi.HttpError(500)], [ValueError()],
                         [lambda req: api_ok(req, url="https://evil.example.test/x")]):
-            self.sqs = mock.MagicMock()
+            self.sqs = sqs_fake.client()
             out = self.run_parser([row(f"u{i}@example.com") for i in range(5)], api=FakeApi(*answers))
             self.sqs.send_message.assert_not_called()
             self.assertEqual(out["not_enqueued"], 5)
@@ -320,7 +321,7 @@ class ResponseTests(Offline):
         matches an approved format: with no approved format, and with the shipped list (tp.media/r
         only) for a link on another host."""
         self.check_fails([api_ok], "partner_link_invalid:no_approved_format", formats=())
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.check_fails([api_ok], "partner_link_invalid:unapproved_host_or_path", formats=fpl.APPROVED_FORMATS)
 
     def test_16b_unconfirmed_auth_header_never_sends(self):
@@ -341,7 +342,7 @@ class ResponseTests(Offline):
         would block anyway), and a direct-marker URL returned by the API is rejected."""
         direct = "https://www.aviasales.com/search/TPE1112TYO18121?marker=000000"
         self.check_fails([lambda req: api_ok(req, url=direct)], "partner_link_invalid:unapproved_host_or_path")
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.run_parser(self.ROWS)
         self.assertTrue(all("aviasales_partner_url" in b for b in self.enqueued()))
 
@@ -468,7 +469,7 @@ class ParityTests(unittest.TestCase):
 class RoundTripTests(dedup.Base):
     """19d/14/18: a producer message goes through the B6-3A notification unchanged in semantics."""
     def produce(self, rows):
-        sqs, api = mock.MagicMock(), FakeApi()
+        sqs, api = sqs_fake.client(), FakeApi()
         runner.run_parser(dict(EVENT), settings=settings(), catalog=CATALOG, token=TOKEN, reader=effects.ListReader(rows),
                           now=NOW, transport=lambda u, h, t: fare(), client_factory=lambda n: sqs, log=lambda m: None,
                           partner={"transport": api, "auth_header": HEADER, "sleep": lambda s: None,

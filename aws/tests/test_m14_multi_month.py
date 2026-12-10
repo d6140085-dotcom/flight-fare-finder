@@ -6,6 +6,7 @@ The notification part runs the v2 service on moto's local DynamoDB server with a
 (test_m14_notify_dedup.Base). No AWS, no email. Run:
     python3 -m unittest aws/tests/test_m14_multi_month.py
 """
+import importlib
 import json
 import sys
 import unittest
@@ -17,6 +18,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 sys.path.insert(0, str(AWS / "lambdas" / "flight-fare-check"))
 sys.path.insert(0, str(AWS / "lambdas" / "flight-subscriptions-api"))
 
@@ -187,7 +189,7 @@ class OverlapMatchingTests(unittest.TestCase):
                 "destination": "TYO", "departure_at": "2026-12-10T08:00:00+08:00", "return_at": "2026-12-15T19:00:00+09:00"}]}
         rows = [row(), row(key="KHH-TYO#2026-12", target=8500), row(key="KHH-TYO#2027-01"), row(B, key="KHH-TYO#2026-12")]
         sent, sqs = [], mock.Mock()
-        sqs.send_message.side_effect = lambda **kw: sent.append(json.loads(kw["MessageBody"]))
+        sqs.send_message.side_effect = sqs_fake.accepting(lambda **kw: sent.append(json.loads(kw["MessageBody"])))
         st = fc_config.Settings(mode="live", fare_api="v3", fetch_usd=False, queue_url="https://sqs.example/q",
                                 message_version=2)
         out = runner.run_parser({"origin": "KHH", "destination": "TYO", "month": "2026-12", "as_of": "2026-11-20T04:00:00Z"},
@@ -332,7 +334,7 @@ class OverlapFlowTests(dedup.Base):
         """One parser run for TPE-TYO 2026-12; returns the SQS message bodies it would send."""
         rows = self.subs.scan(ConsistentRead=True)["Items"]
         sent, sqs = [], mock.Mock()
-        sqs.send_message.side_effect = lambda **kw: sent.append(json.loads(kw["MessageBody"]))
+        sqs.send_message.side_effect = sqs_fake.accepting(lambda **kw: sent.append(json.loads(kw["MessageBody"])))
         st = fc_config.Settings(mode="live", fare_api="v3", fetch_usd=False, queue_url="https://sqs.example/q",
                                 message_version=2)
         now = datetime.strptime(as_of, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)

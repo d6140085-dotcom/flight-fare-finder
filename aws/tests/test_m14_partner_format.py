@@ -24,6 +24,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 prod = importlib.import_module(f"{__package__}.test_m14_partner_producer" if __package__ else "test_m14_partner_producer")
 dedup = prod.dedup
 from farecheck import partnerlinks as fpl, runner, effects  # noqa: E402
@@ -197,7 +198,7 @@ def tp_api(sub_id=SUB, campaign="123"):
 class TrustBoundaryRoundTripTests(dedup.Base):
     """Producer -> SQS message -> notification, with the SHIPPED approved format (no injection)."""
     def produce(self, settings_kw=None, api=None):
-        sqs = mock.MagicMock()
+        sqs = sqs_fake.client()
         runner.run_parser(dict(prod.EVENT), settings=prod.settings(**(settings_kw or {})), catalog=prod.CATALOG,
                           token=prod.TOKEN, reader=effects.ListReader([prod.row("user@example.com")]), now=prod.NOW,
                           transport=lambda u, h, t: prod.fare(), client_factory=lambda n: sqs, log=lambda m: None,

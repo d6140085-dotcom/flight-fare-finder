@@ -27,6 +27,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 prod = importlib.import_module(f"{__package__}.test_m14_partner_producer" if __package__ else "test_m14_partner_producer")
 dedup = prod.dedup
 ddb_local = dedup.ddb_local
@@ -439,7 +440,7 @@ class RunnerIntegrationTests(prod.Offline):
     def test_L_lambda_async_retry_acquires_again(self):
         store = FakeDdb()
         self.run_with(limiter(store))
-        self.sqs = mock.MagicMock()
+        self.sqs = sqs_fake.client()
         self.run_with(limiter(store))                                 # the re-run of the same payload
         self.assertEqual(list(store.items.values())[0]["n"], 2)
 
@@ -449,7 +450,7 @@ class RunnerIntegrationTests(prod.Offline):
                             ("rate_store_unavailable", FakeClientError("ThrottlingException")),
                             ("rate_acquire_unknown", ReadTimeoutError())):
             with self.subTest(reason):
-                self.sqs, store = mock.MagicMock(), FakeDdb()
+                self.sqs, store = sqs_fake.client(), FakeDdb()
                 store.fail = err
                 out = self.run_with(limiter(store))
                 self.assert_nothing_enqueued(out, reason)
@@ -471,7 +472,7 @@ class RunnerIntegrationTests(prod.Offline):
             return self.sqs
         for mode in ("disabled", "direct"):
             with self.subTest(mode):
-                self.sqs = mock.MagicMock()
+                self.sqs = sqs_fake.client()
                 out = self.run_with(None, factory=factory, s=prod.settings(mode=mode))
                 self.assertEqual(out["matched"], 2)
 

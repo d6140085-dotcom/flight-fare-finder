@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import boto3
 from botocore.config import Config
 
-from farecheck import config, effects, runner
+from farecheck import config, effects, enqueue, runner
 
 _token = None
 
@@ -20,9 +20,17 @@ _token = None
 # applied twice; an unknown outcome fails closed as rate_acquire_unknown instead)
 _DDB_CONFIG = Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 1, "mode": "standard"})
 
+# B6-3D SQS: exactly one SDK attempt per SendMessage call ("total_max_attempts" includes the
+# initial request), short explicit timeouts; enqueue.deliver owns the bounded retries and the
+# Lambda time budget (enqueue.ATTEMPT_BUDGET_MS is derived from these same constants).
+_SQS_CONFIG = Config(connect_timeout=enqueue.SQS_CONNECT_TIMEOUT_S, read_timeout=enqueue.SQS_READ_TIMEOUT_S,
+                     retries={"total_max_attempts": enqueue.SQS_TOTAL_MAX_ATTEMPTS, "mode": "standard"})
+_CONFIGS = {"dynamodb": _DDB_CONFIG, "sqs": _SQS_CONFIG}
+
 
 def make_client(service):
-    return boto3.client(service, config=_DDB_CONFIG) if service == "dynamodb" else boto3.client(service)
+    config_ = _CONFIGS.get(service)
+    return boto3.client(service, config=config_) if config_ else boto3.client(service)
 
 
 def handler(event, context):

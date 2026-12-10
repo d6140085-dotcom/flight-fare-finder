@@ -56,9 +56,11 @@ class SqsPublisher:
         self.queue_url, self._client, self._factory = queue_url, None, client_factory
 
     def send(self, body):
+        """One SendMessage attempt. The body is serialised the same way on every attempt (a retry
+        carries the identical payload); the SQS response is returned for the caller to check."""
         if self._client is None:
             self._client = self._factory("sqs")
-        self._client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps(body))
+        return self._client.send_message(QueueUrl=self.queue_url, MessageBody=json.dumps(body))
 
 
 class DryRunPublisher:

@@ -20,6 +20,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 import ddb_local  # noqa: E402
 
 PKG = AWS / "lambdas" / "flight-fare-notification-v2"
@@ -243,7 +244,7 @@ class LegacyRollingTests(Base):
         rows = [{"email": A, "route": "KHH-TYO", "target_price": Decimal(9000)}]
         sent = []
         sqs = mock.Mock()
-        sqs.send_message.side_effect = lambda **kw: sent.append(json.loads(kw["MessageBody"]))
+        sqs.send_message.side_effect = sqs_fake.accepting(lambda **kw: sent.append(json.loads(kw["MessageBody"])))
         for version in (1, 2):
             sent.clear()
             st = fc_config.Settings(mode="live", fare_api="v3", fetch_usd=False, queue_url="https://sqs.example/q",
