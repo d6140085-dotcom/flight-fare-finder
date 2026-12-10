@@ -5,11 +5,13 @@ window per marker, acquired with ONE atomic conditional UpdateItem (no read-modi
 
     Key       pk = "rate#" + sha256(marker)[:16] + "#" + window      (window = floor(t / 60))
     Update    ADD n :one  SET expires_at = if_not_exists(expires_at, :expiry)
-    Condition attribute_not_exists(n) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)
-    On a failed condition DynamoDB returns the existing item (ReturnValuesOnConditionCheckFailure
-    ALL_OLD); it is "budget exhausted" only if that item holds a valid counter (a non-negative
-    integer >= budget). A corrupt counter (negative, non-numeric, non-integer, or no item
-    returned) never grants and is reported separately.
+    Condition attribute_not_exists(pk) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)
+    Only a window record that does not exist at all is initialised (ADD creates n = 1); an existing
+    record without a valid `n` can never restart the count. On a failed condition DynamoDB returns
+    the existing item (ReturnValuesOnConditionCheckFailure ALL_OLD); it is "budget exhausted" only
+    if that item holds a valid counter (a non-negative integer >= budget). Anything else (`n`
+    missing, negative, non-numeric, fractional, or no item returned) never grants and is
+    reported as rate_counter_invalid.
 
 `:expiry` is the window's end plus one hour. DynamoDB TTL is asynchronous cleanup only: a window
 key is an absolute epoch minute and is never reused, so whether or when an old item is deleted
@@ -59,7 +61,7 @@ MARKER_RE = re.compile(r"^[1-9][0-9]{2,11}$")
 
 REASONS = ("rate_budget_exhausted", "rate_counter_invalid", "rate_store_unavailable", "rate_acquire_unknown",
            "rate_permit_expired", "rate_config_invalid")
-CONDITION = "attribute_not_exists(n) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)"
+CONDITION = "attribute_not_exists(pk) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)"
 
 # DynamoDB error codes meaning "not applied" (safe to call unavailable). Everything else -
 # InternalServerError (DynamoDB documents that the request may have succeeded), timeouts, unknown

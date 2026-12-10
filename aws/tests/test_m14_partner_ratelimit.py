@@ -61,7 +61,7 @@ class FakeDdb:
 
     def update_item(self, **kw):
         assert kw["UpdateExpression"] == "ADD n :one SET expires_at = if_not_exists(expires_at, :expiry)"
-        assert kw["ConditionExpression"] == ("attribute_not_exists(n) OR "
+        assert kw["ConditionExpression"] == ("attribute_not_exists(pk) OR "
                                              "(attribute_type(n, :num) AND n >= :zero AND n < :budget)")
         assert kw["ReturnValuesOnConditionCheckFailure"] == "ALL_OLD"
         assert kw["ExpressionAttributeValues"][":num"] == {"S": "N"} and kw["ExpressionAttributeValues"][":zero"] == {"N": "0"}
@@ -74,11 +74,14 @@ class FakeDdb:
             budget, expiry = int(vals[":budget"]["N"]), int(vals[":expiry"]["N"])
             item = self.items.get(pk)
             n = item.get("n") if item else None
-            if n is not None:
+            if item is not None:                       # only a missing RECORD initialises
                 valid = isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n < budget
                 if not valid:
-                    raw = {"N": repr(n) if isinstance(n, float) else str(n)} if isinstance(n, (int, float)) else {"S": str(n)}
-                    raise FakeClientError("ConditionalCheckFailedException", {"pk": {"S": pk}, "n": raw})
+                    old = {"pk": {"S": pk}}
+                    if n is not None:
+                        old["n"] = ({"N": repr(n) if isinstance(n, float) else str(n)}
+                                    if isinstance(n, (int, float)) and not isinstance(n, bool) else {"S": str(n)})
+                    raise FakeClientError("ConditionalCheckFailedException", old)
             self.items[pk] = {"n": (n or 0) + 1, "expires_at": item.get("expires_at", expiry) if item else expiry}
             return {}
 
@@ -231,15 +234,26 @@ class AcquisitionTests(unittest.TestCase):
                     self.assertEqual(e.exception.reason, reason)
                     self.assertNotIn(MARKER, str(e.exception))
 
+    def test_missing_record_initialises_safely(self):
+        store, wall = FakeDdb(), Clock(T0)
+        limiter(store, wall).acquire()
+        self.assertEqual(store.items[ratelimit.counter_key(MARKER, int(T0 // 60))]["n"], 1)
+
     def test_invalid_counters_never_grant_and_are_not_called_exhaustion(self):
-        for bad in (-5, -1, "x", 30.5, 31.25):
+        missing = object()
+        for bad in (missing, -5, -1, "x", True, 30.5, 31.25):
             with self.subTest(bad=bad):
                 store, wall = FakeDdb(), Clock(T0)
                 lim = limiter(store, wall)
-                store.items[ratelimit.counter_key(MARKER, int(T0 // 60))] = {"n": bad, "expires_at": 0}
+                record = {"expires_at": 0}
+                if bad is not missing:
+                    record["n"] = bad                  # missing `n` on an existing record must not reset
+                store.items[ratelimit.counter_key(MARKER, int(T0 // 60))] = record
                 with self.assertRaises(ratelimit.RateLimitDenied) as e:
                     lim.acquire()
                 self.assertEqual(e.exception.reason, "rate_counter_invalid")
+                self.assertEqual(store.items[ratelimit.counter_key(MARKER, int(T0 // 60))].get("n", missing),
+                                 bad)                  # untouched: no grant, no reset
         store = FakeDdb()                                  # a failed condition with no item returned
         store.fail = FakeClientError("ConditionalCheckFailedException")
         with self.assertRaises(ratelimit.RateLimitDenied) as e:
@@ -638,10 +652,12 @@ class DynamoDbLocalTests(unittest.TestCase):
         wall = Clock(T0 + 1800)
         window = int(wall.t // 60)
         lim = ratelimit.RateLimiter(self.client, self.table, MARKER, 30, wall=wall, mono=Clock(0.0))
-        for value in ({"N": "-5"}, {"S": "x"}, {"N": "30.5"}):
+        for value in (None, {"N": "-5"}, {"S": "x"}, {"N": "30.5"}, {"BOOL": True}):
             with self.subTest(value=value):
-                self.client.put_item(TableName=self.table,
-                                     Item={"pk": {"S": ratelimit.counter_key(MARKER, window)}, "n": value})
+                item = {"pk": {"S": ratelimit.counter_key(MARKER, window)}, "expires_at": {"N": "1"}}
+                if value is not None:
+                    item["n"] = value                  # None: an existing record without `n`
+                self.client.put_item(TableName=self.table, Item=item)
                 with self.assertRaises(ratelimit.RateLimitDenied) as e:
                     lim.acquire()
                 self.assertEqual(e.exception.reason, "rate_counter_invalid")
