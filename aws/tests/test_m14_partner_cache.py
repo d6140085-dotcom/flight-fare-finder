@@ -25,6 +25,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else "sqs_fake")
 prod = importlib.import_module(f"{__package__}.test_m14_partner_producer" if __package__ else "test_m14_partner_producer")
 rl = importlib.import_module(f"{__package__}.test_m14_partner_ratelimit" if __package__ else "test_m14_partner_ratelimit")
 fmt = importlib.import_module(f"{__package__}.test_m14_partner_format" if __package__ else "test_m14_partner_format")
@@ -625,7 +626,7 @@ class LimiterIntegrityTests(unittest.TestCase):
 class RunnerTests(prod.Offline):
     """run_parser: cache failures enqueue nothing; a hit enqueues the cached link with no API call."""
     def produce(self, store, c=None, api_answer=None):
-        sqs, logs = mock.MagicMock(), []
+        sqs, logs = sqs_fake.client(), []
         tr = prod.FakeApi(api_answer or api())
         out = runner.run_parser(dict(prod.EVENT), settings=prod.settings(), catalog=prod.CATALOG, token=TOKEN,
                                 reader=effects.ListReader([prod.row("user@example.com")]), now=prod.NOW,
@@ -675,7 +676,7 @@ class NotificationCompatibilityTests(fmt.TrustBoundaryRoundTripTests):
     """The cached link (2nd run: hit, no API call) is byte-identical to the first run's, so the
     notification's event id, pinning, dedup and month guard behave exactly as before."""
     def produce(self, settings_kw=None, api=None):                       # same signature as the base
-        sqs = mock.MagicMock()
+        sqs = sqs_fake.client()
         self.store = getattr(self, "store", None) or Store()
         runner.run_parser(dict(prod.EVENT), settings=prod.settings(**(settings_kw or {})), catalog=prod.CATALOG,
                           token=TOKEN, reader=effects.ListReader([prod.row("user@example.com")]), now=prod.NOW,

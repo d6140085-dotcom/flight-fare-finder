@@ -161,8 +161,11 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
                             "partner_link": e.reason, "not_enqueued": len(bodies)})
                 return out
             bodies = [dict(b, aviasales_partner_url=link) for b in bodies]
-    result = enqueue.deliver(bodies, publisher.send, remaining_ms=remaining_ms, log=log, label=f"{item.key}: ",
-                             reraise=(DryRunViolation,), **(enqueue_opts or {}))
+    if dry_run:
+        result = enqueue.record_dry_run(bodies, publisher)
+    else:
+        result = enqueue.deliver(bodies, publisher.send, remaining_ms=remaining_ms, log=log, label=f"{item.key}: ",
+                                 reraise=(DryRunViolation,), **(enqueue_opts or {}))
     out.update({"cheapest_twd": o.price, "matched": len(bodies), "skipped": ev.skipped,
                 "enqueue": result.counters()})
     if not result.complete:

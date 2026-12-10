@@ -22,6 +22,8 @@ AWS = Path(__file__).resolve().parents[1]
 PKG = AWS / "lambdas" / "flight-fare-check"
 FIX = Path(__file__).resolve().parent / "fixtures" / "travelpayouts"
 sys.path.insert(0, str(PKG))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sqs_fake  # noqa: E402
 
 from farecheck import compat, config, effects, matching, months, runner, status, workitems  # noqa: E402
 from farecheck import travelpayouts as tp  # noqa: E402
@@ -397,7 +399,7 @@ class V1AdapterTests(unittest.TestCase):
             m1.handler({"origin": "TPE", "destination": "TYO", "route": "TPE-TYO", "plan": "tokyo"}, None)
         m1_bodies = [c.kwargs["MessageBody"] for c in m1._sqs.send_message.call_args_list]
 
-        sqs = mock.MagicMock()
+        sqs = sqs_fake.client()
         out = runner.run_parser({"origin": "TPE", "destination": "TYO", "route": "TPE-TYO", "plan": "tokyo"},
                                 settings=settings(fare_api="v1", queue_url="https://sqs.example/q"), catalog=CATALOG,
                                 token=TOKEN, reader=effects.ListReader(rows), now=NOW,
@@ -535,7 +537,7 @@ class Aws:
         if name == "ssm":
             m.get_parameter.return_value = {"Parameter": {"Value": TOKEN}}
         if name == "sqs":
-            m.send_message.side_effect = lambda **k: self.sqs_sent.append(k)
+            m.send_message.side_effect = sqs_fake.accepting(lambda **k: self.sqs_sent.append(k))
         if name == "lambda":
             m.invoke.side_effect = self.run_old_m1_parser
         return m

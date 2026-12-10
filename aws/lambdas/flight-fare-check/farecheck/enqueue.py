@@ -6,10 +6,19 @@ ONE recipient hit a transient failure:
 
   * each body is sent with `send(body)` (the publisher serialises it the same way every time,
     so a retry carries the identical payload and therefore the same event id downstream);
+  * an attempt is CONFIRMED only when SendMessage returns a dict with a non-empty string
+    `MessageId` and `ResponseMetadata.HTTPStatusCode == 200` (`confirmed`); any other return
+    value (None, a string, a list, {}, a missing/empty/mistyped id, no metadata, another status)
+    is AMBIGUOUS (`sqs_unconfirmed_response`), never a success. Dry run never comes here: the
+    runner uses `record_dry_run`, which only accepts the in-memory DryRunPublisher;
   * retryable failures (throttling, service unavailable, connection failure) and ambiguous
     outcomes (timeout, lost acknowledgement, InternalError, an unknown error) are retried at most
-    MAX_RETRIES (2) more times, with full-jitter exponential backoff (base 200 ms, cap 1 s), and
-    only while at least MIN_REMAINING_MS (15 s) of Lambda time remain;
+    MAX_RETRIES (2) more times, with full-jitter exponential backoff (base 200 ms, cap 1 s);
+  * time budget (`remaining_ms`, the Lambda context callback): a first attempt starts only if
+    ATTEMPT_BUDGET_MS (one bounded SQS attempt, see SQS_* below) plus SHUTDOWN_MARGIN_MS remain,
+    otherwise that recipient and every later one is `not_attempted`; a retry starts only if,
+    after its backoff delay, at least MIN_REMAINING_MS (15 s) remain AND the next attempt plus
+    the shutdown margin still fit. No attempt is started that the budget can't finish;
   * a per-message non-retryable failure (invalid message) is not retried; the loop continues;
   * a configuration failure (access denied, missing or invalid queue, KMS key problem,
     unsupported operation, bad credentials) is not retried and stops the loop: every later
@@ -31,7 +40,18 @@ from dataclasses import dataclass, field
 MAX_RETRIES = 2                 # additional attempts after the first
 BASE_DELAY_S = 0.2
 MAX_DELAY_S = 1.0
-MIN_REMAINING_MS = 15_000       # never start a retry with less Lambda time left
+MIN_REMAINING_MS = 15_000       # never start a retry with less Lambda time left (after its delay)
+
+# The parser's SQS client (parser.py): ONE SDK attempt per SendMessage call (no botocore retry;
+# `total_max_attempts` counts the initial request, unlike client-config `max_attempts`, which
+# counts retries), so the only retries are the bounded ones below.
+SQS_CONNECT_TIMEOUT_S = 2
+SQS_READ_TIMEOUT_S = 3
+SQS_TOTAL_MAX_ATTEMPTS = 1
+# Worst case of one attempt: connect + read timeouts plus 1 s of slack (DNS, TLS, signing).
+# botocore timeouts are per socket operation, so this is a planning bound, not a hard limit.
+ATTEMPT_BUDGET_MS = (SQS_CONNECT_TIMEOUT_S + SQS_READ_TIMEOUT_S + 1) * 1000
+SHUTDOWN_MARGIN_MS = 2_000      # left after the last attempt: log the counters and raise
 
 THROTTLED = frozenset({"ThrottlingException", "Throttling", "RequestThrottled", "KmsThrottled",
                        "KMS.ThrottlingException", "AWS.SimpleQueueService.RequestThrottled", "OverLimit",
@@ -106,10 +126,14 @@ class Outcome:
 
     @property
     def complete(self):
-        return self.success == self.total
+        return self.total == self.success and not (self.failure or self.ambiguous or self.not_attempted)
 
     def counters(self):
-        return {"enqueue_success": self.success, "enqueue_retry": self.retry, "enqueue_failure": self.failure,
+        """Data-free aggregates. recipients_total = enqueue_confirmed + enqueue_unconfirmed, and
+        enqueue_unconfirmed = enqueue_failure + enqueue_ambiguous + enqueue_not_attempted."""
+        return {"recipients_total": self.total, "enqueue_confirmed": self.success,
+                "enqueue_unconfirmed": self.failure + self.ambiguous + self.not_attempted,
+                "enqueue_success": self.success, "enqueue_retry": self.retry, "enqueue_failure": self.failure,
                 "enqueue_ambiguous": self.ambiguous, "enqueue_not_attempted": self.not_attempted,
                 "reasons": dict(sorted(self.reasons.items()))}
 
@@ -124,19 +148,59 @@ def backoff(retry_number, rand=random.random):
     return rand() * min(MAX_DELAY_S, BASE_DELAY_S * (2 ** (retry_number - 1)))
 
 
+def confirmed(resp):
+    """True only for the documented shape of an accepted SendMessage (boto3 low-level client)."""
+    if not isinstance(resp, dict):
+        return False
+    mid, meta = resp.get("MessageId"), resp.get("ResponseMetadata")
+    if not isinstance(mid, str) or not mid.strip() or not isinstance(meta, dict):
+        return False
+    status = meta.get("HTTPStatusCode")
+    return type(status) is int and status == 200
+
+
+def time_for_first_attempt(remaining_ms):
+    return remaining_ms is None or remaining_ms() - ATTEMPT_BUDGET_MS >= SHUTDOWN_MARGIN_MS
+
+
+def time_for_retry(remaining_ms, delay_s):
+    if remaining_ms is None:
+        return True
+    after_delay = remaining_ms() - delay_s * 1000
+    return after_delay >= MIN_REMAINING_MS and after_delay - ATTEMPT_BUDGET_MS >= SHUTDOWN_MARGIN_MS
+
+
+def record_dry_run(bodies, publisher):
+    """The explicit dry-run path: the in-memory DryRunPublisher keeps and logs (without addresses)
+    every would-be message. Nothing reaches SQS, so nothing is a confirmed send of a real queue;
+    the counters report the would-be messages as confirmed dry-run records."""
+    from .effects import DryRunPublisher, DryRunViolation
+    if not isinstance(publisher, DryRunPublisher):
+        raise DryRunViolation("record_dry_run needs the in-memory DryRunPublisher")
+    for body in bodies:
+        publisher.send(body)
+    return Outcome(total=len(bodies), success=len(bodies))
+
+
 def deliver(bodies, send, *, remaining_ms=None, sleep=time.sleep, rand=random.random, log=print, label="",
             reraise=()):
-    """Send every body; return an Outcome. Exceptions in `reraise` (e.g. a dry-run violation)
-    propagate immediately and are never retried or counted."""
+    """Send every body to SQS (live only); return an Outcome. `remaining_ms` is the Lambda
+    context's get_remaining_time_in_millis (None only in offline tests: no time limit).
+    Exceptions in `reraise` (e.g. a dry-run violation) propagate immediately, never retried or
+    counted."""
     out = Outcome(total=len(bodies))
     n = len(bodies)
     for i, body in enumerate(bodies):
+        if not time_for_first_attempt(remaining_ms):
+            out.not_attempted = n - i
+            out.reasons["not_attempted_no_time"] = out.not_attempted
+            log(f"{label}not enough Lambda time for another SQS attempt; {out.not_attempted} recipient(s) not attempted")
+            break
         maybe_queued, kind, reason = False, None, None
         for attempt in range(MAX_RETRIES + 1):
             if attempt:
                 delay = backoff(attempt, rand)
-                left = remaining_ms() if remaining_ms is not None else None
-                if left is not None and left - delay * 1000 < MIN_REMAINING_MS:
+                if not time_for_retry(remaining_ms, delay):
                     reason += "_no_time_to_retry"
                     break
                 out.retry += 1
@@ -152,8 +216,8 @@ def deliver(bodies, send, *, remaining_ms=None, sleep=time.sleep, rand=random.ra
                 if kind in (RETRYABLE, AMBIGUOUS):
                     continue
                 break
-            if isinstance(resp, dict) and not (isinstance(resp.get("MessageId"), str) and resp["MessageId"]):
-                kind, reason, maybe_queued = AMBIGUOUS, "sqs_no_message_id", True     # 2xx without an id
+            if not confirmed(resp):
+                kind, reason, maybe_queued = AMBIGUOUS, "sqs_unconfirmed_response", True
                 log(f"{label}recipient {i + 1}/{n} attempt {attempt + 1}: {reason} ({kind})")
                 continue
             kind = SENT
