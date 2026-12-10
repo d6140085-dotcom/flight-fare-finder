@@ -38,9 +38,11 @@ T0 = 1_796_000_000.0            # an arbitrary epoch second (synthetic), not ali
 
 
 class FakeClientError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, item=None):
         super().__init__(code)
         self.response = {"Error": {"Code": code}}
+        if item is not None:
+            self.response["Item"] = item
 
 
 class ReadTimeoutError(Exception):            # same class name botocore uses
@@ -52,13 +54,17 @@ class EndpointConnectionError(Exception):
 
 
 class FakeDdb:
-    """Atomic in-memory UpdateItem with the limiter's exact expression (checked)."""
+    """Atomic in-memory UpdateItem with the limiter's exact expression (checked), including the
+    counter type/sign checks and ALL_OLD on a failed condition. Items: {"n": (type, value)}."""
     def __init__(self):
         self.items, self.lock, self.calls, self.fail = {}, threading.Lock(), 0, None
 
     def update_item(self, **kw):
         assert kw["UpdateExpression"] == "ADD n :one SET expires_at = if_not_exists(expires_at, :expiry)"
-        assert kw["ConditionExpression"] == "attribute_not_exists(n) OR n < :budget"
+        assert kw["ConditionExpression"] == ("attribute_not_exists(n) OR "
+                                             "(attribute_type(n, :num) AND n >= :zero AND n < :budget)")
+        assert kw["ReturnValuesOnConditionCheckFailure"] == "ALL_OLD"
+        assert kw["ExpressionAttributeValues"][":num"] == {"S": "N"} and kw["ExpressionAttributeValues"][":zero"] == {"N": "0"}
         with self.lock:
             self.calls += 1
             if self.fail is not None:
@@ -67,10 +73,13 @@ class FakeDdb:
             vals = kw["ExpressionAttributeValues"]
             budget, expiry = int(vals[":budget"]["N"]), int(vals[":expiry"]["N"])
             item = self.items.get(pk)
-            if item is not None and item["n"] >= budget:
-                raise FakeClientError("ConditionalCheckFailedException")
-            self.items[pk] = {"n": (item["n"] if item else 0) + 1,
-                              "expires_at": item["expires_at"] if item else expiry}
+            n = item.get("n") if item else None
+            if n is not None:
+                valid = isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n < budget
+                if not valid:
+                    raw = {"N": repr(n) if isinstance(n, float) else str(n)} if isinstance(n, (int, float)) else {"S": str(n)}
+                    raise FakeClientError("ConditionalCheckFailedException", {"pk": {"S": pk}, "n": raw})
+            self.items[pk] = {"n": (n or 0) + 1, "expires_at": item.get("expires_at", expiry) if item else expiry}
             return {}
 
 
@@ -209,7 +218,8 @@ class AcquisitionTests(unittest.TestCase):
                 "ServiceUnavailable", "ResourceNotFoundException", "AccessDeniedException")] + [EndpointConnectionError()],
             "rate_acquire_unknown": [ReadTimeoutError(), TimeoutError(), FakeClientError("InternalServerError"),
                                      RuntimeError("x"), FakeClientError("SomethingNew")],
-            "rate_budget_exhausted": [FakeClientError("ConditionalCheckFailedException")],
+            "rate_budget_exhausted": [FakeClientError("ConditionalCheckFailedException", {"n": {"N": "30"}})],
+            "rate_counter_invalid": [FakeClientError("ConditionalCheckFailedException")],
         }
         for reason, errors in cases.items():
             for err in errors:
@@ -220,6 +230,26 @@ class AcquisitionTests(unittest.TestCase):
                         limiter(store).acquire()
                     self.assertEqual(e.exception.reason, reason)
                     self.assertNotIn(MARKER, str(e.exception))
+
+    def test_invalid_counters_never_grant_and_are_not_called_exhaustion(self):
+        for bad in (-5, -1, "x", 30.5, 31.25):
+            with self.subTest(bad=bad):
+                store, wall = FakeDdb(), Clock(T0)
+                lim = limiter(store, wall)
+                store.items[ratelimit.counter_key(MARKER, int(T0 // 60))] = {"n": bad, "expires_at": 0}
+                with self.assertRaises(ratelimit.RateLimitDenied) as e:
+                    lim.acquire()
+                self.assertEqual(e.exception.reason, "rate_counter_invalid")
+        store = FakeDdb()                                  # a failed condition with no item returned
+        store.fail = FakeClientError("ConditionalCheckFailedException")
+        with self.assertRaises(ratelimit.RateLimitDenied) as e:
+            limiter(store).acquire()
+        self.assertEqual(e.exception.reason, "rate_counter_invalid")
+        store = FakeDdb()                                  # a valid full counter is ordinary exhaustion
+        store.fail = FakeClientError("ConditionalCheckFailedException", {"n": {"N": "30"}})
+        with self.assertRaises(ratelimit.RateLimitDenied) as e:
+            limiter(store).acquire()
+        self.assertEqual(e.exception.reason, "rate_budget_exhausted")
 
     def test_config_invalid(self):
         for kw in (dict(table=None), dict(table=""), dict(table="a b"), dict(budget=0), dict(budget=31),
@@ -311,7 +341,8 @@ class RetryIntegrationTests(unittest.TestCase):
     def test_permit_comes_before_any_request_for_every_failure_mode(self):
         for err, reason in ((FakeClientError("ThrottlingException"), "rate_store_unavailable"),
                             (ReadTimeoutError(), "rate_acquire_unknown"),
-                            (FakeClientError("ConditionalCheckFailedException"), "rate_budget_exhausted")):
+                            (FakeClientError("ConditionalCheckFailedException", {"n": {"N": "30"}}),
+                             "rate_budget_exhausted")):
             store = FakeDdb()
             store.fail = err
             tr = Transport()
@@ -385,7 +416,8 @@ class RunnerIntegrationTests(prod.Offline):
         self.assertEqual(list(store.items.values())[0]["n"], 2)
 
     def test_denied_permit_enqueues_nothing(self):
-        for reason, err in (("rate_budget_exhausted", FakeClientError("ConditionalCheckFailedException")),
+        for reason, err in (("rate_budget_exhausted", FakeClientError("ConditionalCheckFailedException",
+                                                                       {"n": {"N": "30"}})),
                             ("rate_store_unavailable", FakeClientError("ThrottlingException")),
                             ("rate_acquire_unknown", ReadTimeoutError())):
             with self.subTest(reason):
@@ -601,6 +633,18 @@ class DynamoDbLocalTests(unittest.TestCase):
                                     ConsistentRead=True)["Item"]
         self.assertEqual(item["n"]["N"], "30")
         self.assertEqual(int(item["expires_at"]["N"]), (window + 1) * 60 + 3600)
+
+    def test_corrupt_counters_on_dynamodb_local(self):
+        wall = Clock(T0 + 1800)
+        window = int(wall.t // 60)
+        lim = ratelimit.RateLimiter(self.client, self.table, MARKER, 30, wall=wall, mono=Clock(0.0))
+        for value in ({"N": "-5"}, {"S": "x"}, {"N": "30.5"}):
+            with self.subTest(value=value):
+                self.client.put_item(TableName=self.table,
+                                     Item={"pk": {"S": ratelimit.counter_key(MARKER, window)}, "n": value})
+                with self.assertRaises(ratelimit.RateLimitDenied) as e:
+                    lim.acquire()
+                self.assertEqual(e.exception.reason, "rate_counter_invalid")
 
     def test_C_100_concurrent_on_dynamodb_local(self):
         wall = Clock(T0 + 1200)

@@ -16,6 +16,26 @@ Scan, batch or table-management action; no change to `notification_history`, the
 role, the wrapper role or SSM. The parser role name is not assumed here: it is verified (read-only)
 before B3 and the statement is attached in the B3 change set.
 
+Safety properties:
+  * Nothing is created by importing this module, running it, or running the tests: it only
+    builds a dict and prints JSON. There is no boto3 import and no AWS call.
+  * Creating the table needs an explicit, reviewed B3 action (a CloudFormation create-stack /
+    change set for stack `flight-b6-partner-link-state`). Because the template names the table,
+    creation FAILS if a table named `partner_link_state` already exists: CloudFormation never
+    adopts or overwrites an existing table.
+  * DeletionPolicy and UpdateReplacePolicy are Retain: deleting or replacing the stack leaves the
+    table (and its counters) in place; removing it is a separate, deliberate action. The data is
+    rebuildable (rate counters expire), so no backup is configured.
+  * The IAM statement is printed only; it is attached to the parser role (name verified
+    read-only before B3) in the B3 change set, and grants nothing on `notification_history` or
+    any other table, and nothing on SSM.
+
+B3 prerequisites (not authorized here): parser role name and current policies verified
+read-only; table name free; the B3 change set reviewed; `AFFILIATE_LINK_MODE` stays `disabled`
+until the staged activation (docs/m1.4-b6-3d-safety-contract.md section 3.4).
+Rollback: set `AFFILIATE_LINK_MODE=disabled` (no DynamoDB or API use at all), then detach the
+statement if needed; the retained table is harmless and can be deleted later after review.
+
 Usage:
   python3 aws/stacks/build_b6_partner_link_state.py                 # table template
   python3 aws/stacks/build_b6_partner_link_state.py --policy <account-id>   # parser statement

@@ -5,7 +5,11 @@ window per marker, acquired with ONE atomic conditional UpdateItem (no read-modi
 
     Key       pk = "rate#" + sha256(marker)[:16] + "#" + window      (window = floor(t / 60))
     Update    ADD n :one  SET expires_at = if_not_exists(expires_at, :expiry)
-    Condition attribute_not_exists(n) OR n < :budget
+    Condition attribute_not_exists(n) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)
+    On a failed condition DynamoDB returns the existing item (ReturnValuesOnConditionCheckFailure
+    ALL_OLD); it is "budget exhausted" only if that item holds a valid counter (a non-negative
+    integer >= budget). A corrupt counter (negative, non-numeric, non-integer, or no item
+    returned) never grants and is reported separately.
 
 `:expiry` is the window's end plus one hour. DynamoDB TTL is asynchronous cleanup only: a window
 key is an absolute epoch minute and is never reused, so whether or when an old item is deleted
@@ -24,7 +28,8 @@ Every HTTP attempt needs a NEW permit (first attempt and the client retry; a Lam
 is a new execution and acquires again). Permits are never refunded (a timed-out request may have
 been counted). Any doubt fails closed with a data-free reason:
 
-  rate_budget_exhausted   the window's budget is used (condition failed)
+  rate_budget_exhausted   the window's budget is used (condition failed on a valid counter)
+  rate_counter_invalid    the condition failed on a counter that isn't a valid count
   rate_store_unavailable  DynamoDB refused or is unreachable before the update was applied
                           (throttling, service errors, missing table, access denied, ...)
   rate_acquire_unknown    the outcome is unknown (timeout after sending, unexpected error)
@@ -52,8 +57,9 @@ EXPIRY_MARGIN_SECONDS = 3600   # counter item expires at window end + 1 h
 TABLE_RE = re.compile(r"^[A-Za-z0-9_.-]{3,255}$")
 MARKER_RE = re.compile(r"^[1-9][0-9]{2,11}$")
 
-REASONS = ("rate_budget_exhausted", "rate_store_unavailable", "rate_acquire_unknown",
+REASONS = ("rate_budget_exhausted", "rate_counter_invalid", "rate_store_unavailable", "rate_acquire_unknown",
            "rate_permit_expired", "rate_config_invalid")
+CONDITION = "attribute_not_exists(n) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)"
 
 # DynamoDB error codes meaning "not applied" (safe to call unavailable). Everything else -
 # InternalServerError (DynamoDB documents that the request may have succeeded), timeouts, unknown
@@ -87,6 +93,15 @@ def counter_key(marker, window):
 
 def _error_code(e):
     return ((getattr(e, "response", None) or {}).get("Error") or {}).get("Code")
+
+
+def _exhausted_counter(e, budget):
+    """True only if the failed condition's returned item holds a valid counter >= budget."""
+    item = (getattr(e, "response", None) or {}).get("Item")
+    raw = ((item or {}).get("n") or {}).get("N") if isinstance(item, dict) else None
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,15}", raw):
+        return False                                   # missing, negative, fractional, non-numeric
+    return int(raw) >= budget
 
 
 def _is_timeout(e):
@@ -123,13 +138,16 @@ class RateLimiter:
                 TableName=self._table,
                 Key={"pk": {"S": counter_key(self._marker, window)}},
                 UpdateExpression="ADD n :one SET expires_at = if_not_exists(expires_at, :expiry)",
-                ConditionExpression="attribute_not_exists(n) OR n < :budget",
+                ConditionExpression=CONDITION,
                 ExpressionAttributeValues={":one": {"N": "1"}, ":budget": {"N": str(self._budget)},
-                                           ":expiry": {"N": str(expiry)}})
+                                           ":expiry": {"N": str(expiry)}, ":num": {"S": "N"},
+                                           ":zero": {"N": "0"}},
+                ReturnValuesOnConditionCheckFailure="ALL_OLD")
         except Exception as e:                                       # noqa: BLE001 - classify, never leak
             code = _error_code(e)
             if code == "ConditionalCheckFailedException":
-                raise RateLimitDenied("rate_budget_exhausted") from None
+                reason = "rate_budget_exhausted" if _exhausted_counter(e, self._budget) else "rate_counter_invalid"
+                raise RateLimitDenied(reason) from None
             if code in STORE_UNAVAILABLE_CODES or _is_unreachable(e):
                 raise RateLimitDenied("rate_store_unavailable") from None
             if _is_timeout(e):
