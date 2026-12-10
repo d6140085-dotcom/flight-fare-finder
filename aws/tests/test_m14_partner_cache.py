@@ -213,6 +213,40 @@ class KeyTests(unittest.TestCase):
                                str(int(datetime(2027, 12, 18, tzinfo=timezone.utc).timestamp()))})
         self.assertIn("campaign_id=222", got)
 
+    def offer(self, as_of, dep, ret, month):
+        return body(as_of=as_of, month=month, cheapest={"price": 8000, "currency": "TWD", "airline": "BR",
+                                                        "depart_date": dep, "return_date": ret})
+
+    def test_cross_year_return_itinerary_miss_then_hit(self):
+        b = self.offer("2026-12-06T01:00:00Z", "2026-12-28", "2027-01-04", "2026-12")
+        self.assertTrue(partnerapi.expected_destination(b, marker=MARKER).endswith("/TPE2812TYO04011"))
+        store, tr = Store(), prod.FakeApi(api("111"), api("222"))
+        first = get(store, body=b, transport=tr)
+        self.assertEqual(get(store, body=b, transport=tr), first)
+        (item,) = store.links.values()
+        self.assertEqual(item["expires_at"]["N"], str(int(datetime(2027, 1, 4, tzinfo=timezone.utc).timestamp())))
+        self.assertEqual((len(tr.calls), permits(store)), (1, 1))
+
+    def test_beyond_12_months_is_the_general_page_keyed_by_its_own_dates(self):
+        """The year-safe rule: a return on/after the same day next year gets the Aviasales general
+        page (no DDMM path, so no year to misread). Each such itinerary still has its own key."""
+        far = [self.offer("2026-12-06T01:00:00Z", d, d, "2027-12") for d in ("2027-12-06", "2027-12-07")]
+        for b in far:
+            self.assertEqual(partnerapi.expected_destination(b, marker=MARKER), "https://www.aviasales.com/")
+        store = Store()
+        for b in far:
+            get(store, body=b, transport=prod.FakeApi(api()))
+        self.assertEqual(len(store.links), 2)
+
+    def test_missing_or_invalid_dates_fail_before_any_cache_access_or_permit(self):
+        for dep, ret in (("2026-12-11", None), ("2026-12-11", "18/12/2026"), ("2026-12-11", "2026-02-30")):
+            with self.subTest(ret):
+                store, tr = Store(), prod.FakeApi(api())
+                with self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:
+                    get(store, body=self.offer(prod.AS_OF, dep, ret, "2026-12"), transport=tr)
+                self.assertEqual(e.exception.reason, "cache_itinerary_invalid")
+                self.assertEqual((store.gets, tr.calls, permits(store), store.puts), (0, [], 0, 0))
+
     def test_request_dates_are_strict(self):
         for kw in (dict(depart_day="2026-12-32"), dict(depart_day="20261211"), dict(depart_day=None),
                    dict(return_day="2026-12-10"), dict(depart_day="2026-12-11T00:00:00Z")):
@@ -474,6 +508,27 @@ class FailureTests(unittest.TestCase):
         store.before_put = lambda pk: (store.links.__setitem__(pk, record(sub_id={"S": "x"})),
                                        setattr(store, "put_fail", ReadTimeoutError()))
         self.fails(store, "cache_write_unknown", 1)
+
+    def test_conditional_failure_uses_the_returned_item_without_another_read(self):
+        """Decision A: the item returned with ConditionalCheckFailed is the item the condition was
+        evaluated against (as fresh as a consistent read at that instant); it is fully validated
+        and no second read is made. An invalid returned item fails closed even if a valid record
+        appears afterwards (conservative: the next run reads it)."""
+        store, winner = Store(), record("789", rev={"S": "w"})
+        store.before_put = lambda pk: store.links.__setitem__(pk, copy.deepcopy(winner))
+        self.assertEqual(get(store, transport=prod.FakeApi(api("456"))), link("789"))
+        self.assertEqual(store.gets, 1)                                     # the initial lookup only
+        store2 = Store()
+        def invalid_then_valid(pk):
+            store2.links[pk] = record(sub_id={"S": "x"}, rev={"S": "i"})
+            store2.put_fail = FakeClientError("ConditionalCheckFailedException", item=copy.deepcopy(store2.links[pk]))
+            store2.links[pk] = copy.deepcopy(winner)                        # becomes valid right after
+        store2.before_put = invalid_then_valid
+        with self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:
+            get(store2)
+        self.assertEqual((e.exception.reason, store2.gets), ("cache_winner_invalid", 1))
+        self.assertEqual(store2.links[winner["pk"]["S"]], winner)            # nothing overwritten
+        self.assertEqual(get(store2, transport=prod.FakeApi()), link("789"))  # next run: a hit
 
     def test_conditional_failure_without_returned_item_reads_back(self):
         store, winner = Store(), record("789", rev={"S": "w"})
