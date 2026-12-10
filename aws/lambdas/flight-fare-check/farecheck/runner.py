@@ -9,7 +9,7 @@ Live mode fans out to the parser, passing the resolved month and the scheduler's
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import matching, months, partnerapi, ratelimit, status, workitems
+from . import linkcache, matching, months, partnerapi, ratelimit, status, workitems
 from .config import ConfigError
 from .effects import DryRunPublisher, DryRunViolation, SqsPublisher
 from .travelpayouts import OK, Client
@@ -146,9 +146,10 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
             try:
                 opts = dict(partner or {})
                 limiter = opts.pop("limiter", None) or partner_limiter(settings, client_factory)
+                cache = opts.pop("cache", None) or partner_cache(settings, client_factory)
                 link = partnerapi.approved_partner_link(
                     bodies[0], token=token, marker=settings.tp_marker, trs=settings.tp_trs,
-                    sub_id=settings.partner_sub_id, limiter=limiter, remaining_ms=remaining_ms, **opts)
+                    sub_id=settings.partner_sub_id, limiter=limiter, cache=cache, remaining_ms=remaining_ms, **opts)
             except partnerapi.PartnerLinkUnavailable as e:
                 log(f"{item.key}: partner link unavailable ({e.reason}); enqueued nothing for "
                     f"{len(bodies)} matched recipient(s); the next scheduled fare check retries")
@@ -175,4 +176,17 @@ def partner_limiter(settings, client_factory):
         return ratelimit.RateLimiter(client, settings.partner_state_table, settings.tp_marker,
                                      settings.partner_rate_budget)
     except ratelimit.RateLimitDenied as e:
+        raise partnerapi.PartnerLinkUnavailable(e.reason) from None
+
+
+def partner_cache(settings, client_factory):
+    """The persistent partner-link cache (B6-3D), same table and same partner_api-only rule as
+    the limiter. Any setup problem is cache_config_invalid (fail closed)."""
+    try:
+        client = client_factory("dynamodb")
+    except Exception:                                   # noqa: BLE001
+        raise partnerapi.PartnerLinkUnavailable("cache_config_invalid") from None
+    try:
+        return linkcache.LinkCache(client, settings.partner_state_table)
+    except linkcache.CacheError as e:
         raise partnerapi.PartnerLinkUnavailable(e.reason) from None

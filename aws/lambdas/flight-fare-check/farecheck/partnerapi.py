@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 import urllib.error
 import urllib.request
 
-from . import months, partnerlinks, ratelimit, searchlinks
+from . import linkcache, months, partnerlinks, ratelimit, searchlinks
 
 API_URL = "https://api.travelpayouts.com/links/v1/create"
 # Confirmed by Travelpayouts Support (tickets #257588/#258173, 2026-11-28) and by the controlled
@@ -159,15 +159,30 @@ def expected_destination(body, *, marker, links_config=None, catalog=None):
         raise PartnerLinkUnavailable(e.reason) from None
 
 
-def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, formats=None, transport=urllib_post_json,
-                          auth_header=CONFIRMED_AUTH_HEADER, sleep=time.sleep, remaining_ms=None,
-                          links_config=None, catalog=None):
+def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, cache=None, formats=None,
+                          transport=urllib_post_json, auth_header=CONFIRMED_AUTH_HEADER, sleep=time.sleep,
+                          remaining_ms=None, links_config=None, catalog=None):
     """One approved partner link for the offer in `body` (every recipient of the offer shares
     it), or PartnerLinkUnavailable. The API's link must pass the same checks the notification
-    applies (approved format, exact destination, marker, trs); with no approved format (until
-    B6-3C) this always fails closed."""
+    applies (approved format, exact destination, marker, trs, Sub ID).
+
+    B6-3D cache (linkcache): a fully valid cached link is returned with no API request and no
+    permit. On a miss the link is created (a new permit per HTTP attempt), validated, written
+    with first-writer-wins / compare-and-swap, and the link the cache then holds (ours or a
+    validated winner's) is returned. No cache, or any cache inconsistency: fail closed."""
     formats = partnerlinks.APPROVED_FORMATS if formats is None else formats
     destination = expected_destination(body, marker=marker, links_config=links_config, catalog=catalog)
+    if cache is None:
+        raise PartnerLinkUnavailable("cache_config_invalid")              # no path around the cache
+    fare = body.get("cheapest") or {}
+    try:
+        request = linkcache.for_offer(destination, fare.get("depart_date"), fare.get("return_date"),
+                                      marker=marker, trs=trs, sub_id=sub_id, formats=formats)
+        hit, previous = cache.lookup(request)
+    except linkcache.CacheError as e:
+        raise PartnerLinkUnavailable(e.reason) from None
+    if hit:
+        return hit
     url = create_link(destination, token=token, marker=marker, trs=trs, sub_id=sub_id, limiter=limiter,
                       transport=transport,
                       auth_header=auth_header, sleep=sleep, remaining_ms=remaining_ms)
@@ -176,4 +191,7 @@ def approved_partner_link(body, *, token, marker, trs, sub_id, limiter=None, for
                                   formats=formats)
     except partnerlinks.PartnerLinkError as e:
         raise PartnerLinkUnavailable(f"partner_link_invalid:{e.reason}") from None
-    return url
+    try:
+        return cache.store(request, url, previous)
+    except linkcache.CacheError as e:
+        raise PartnerLinkUnavailable(e.reason) from None
