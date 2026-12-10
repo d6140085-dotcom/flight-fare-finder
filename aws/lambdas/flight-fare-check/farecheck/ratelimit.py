@@ -5,13 +5,17 @@ window per marker, acquired with ONE atomic conditional UpdateItem (no read-modi
 
     Key       pk = "rate#" + sha256(marker)[:16] + "#" + window      (window = floor(t / 60))
     Update    ADD n :one  SET expires_at = if_not_exists(expires_at, :expiry)
-    Condition attribute_not_exists(pk) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)
-    Only a window record that does not exist at all is initialised (ADD creates n = 1); an existing
-    record without a valid `n` can never restart the count. On a failed condition DynamoDB returns
-    the existing item (ReturnValuesOnConditionCheckFailure ALL_OLD); it is "budget exhausted" only
-    if that item holds a valid counter (a non-negative integer >= budget). Anything else (`n`
-    missing, negative, non-numeric, fractional, or no item returned) never grants and is
-    reported as rate_counter_invalid.
+    Condition attribute_not_exists(pk) OR n IN (:c0, :c1, ..., :c<budget-1>)
+    DynamoDB's Number type holds integers AND decimals, and condition expressions have no integer
+    test, so a range check (0 <= n < budget) would accept 12.5. The condition therefore lists the
+    exact valid counts 0..budget-1 (IN takes up to 100 operands; budget <= 30): it is true only for
+    an integer-valued count below the budget. Only a window record that does not exist at all is
+    initialised (ADD creates n = 1); an existing record with `n` missing, fractional, negative, a
+    string or any other type fails, so it never grants and never restarts the count. On a failed
+    condition DynamoDB returns the existing item (ReturnValuesOnConditionCheckFailure ALL_OLD); it
+    is "budget exhausted" only if that item holds an integer-valued count >= budget. Anything else
+    (including no item returned) is rate_counter_invalid; so is DynamoDB rejecting the update
+    because `n` has a type ADD can't add to (a boolean, for example).
 
 `:expiry` is the window's end plus one hour. DynamoDB TTL is asynchronous cleanup only: a window
 key is an absolute epoch minute and is never reused, so whether or when an old item is deleted
@@ -49,6 +53,7 @@ so it must not acquire a permit; only `partnerapi.create_link` attempts acquire.
 import hashlib
 import re
 import time
+from decimal import Decimal
 from dataclasses import dataclass, field
 
 WINDOW_SECONDS = 60
@@ -61,7 +66,10 @@ MARKER_RE = re.compile(r"^[1-9][0-9]{2,11}$")
 
 REASONS = ("rate_budget_exhausted", "rate_counter_invalid", "rate_store_unavailable", "rate_acquire_unknown",
            "rate_permit_expired", "rate_config_invalid")
-CONDITION = "attribute_not_exists(pk) OR (attribute_type(n, :num) AND n >= :zero AND n < :budget)"
+def condition(budget):
+    """The exact acquisition condition and its count placeholders for `budget` (1..MAX_BUDGET)."""
+    names = [f":c{i}" for i in range(budget)]
+    return "attribute_not_exists(pk) OR n IN (" + ", ".join(names) + ")", {k: {"N": str(i)} for i, k in enumerate(names)}
 
 # DynamoDB error codes meaning "not applied" (safe to call unavailable). Everything else -
 # InternalServerError (DynamoDB documents that the request may have succeeded), timeouts, unknown
@@ -98,12 +106,18 @@ def _error_code(e):
 
 
 def _exhausted_counter(e, budget):
-    """True only if the failed condition's returned item holds a valid counter >= budget."""
+    """True only if the failed condition's returned item holds an integer-valued count >= budget."""
     item = (getattr(e, "response", None) or {}).get("Item")
     raw = ((item or {}).get("n") or {}).get("N") if isinstance(item, dict) else None
-    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,15}", raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,15}(\.0+)?", raw):
         return False                                   # missing, negative, fractional, non-numeric
-    return int(raw) >= budget
+    return int(Decimal(raw)) >= budget
+
+
+def _wrong_counter_type(e):
+    """DynamoDB rejects `ADD n :one` when `n` exists with a non-number type (e.g. a boolean)."""
+    msg = ((getattr(e, "response", None) or {}).get("Error") or {}).get("Message") or ""
+    return _error_code(e) == "ValidationException" and "incorrect data type" in msg
 
 
 def _is_timeout(e):
@@ -129,6 +143,7 @@ class RateLimiter:
             raise RateLimitDenied("rate_config_invalid")
         self._client, self._table, self._marker, self._budget = client, table, marker, budget
         self._wall, self._mono = wall, mono
+        self._condition, self._counts = condition(budget)
 
     def acquire(self):
         """One atomic conditional update. Returns a Permit or raises RateLimitDenied."""
@@ -140,16 +155,16 @@ class RateLimiter:
                 TableName=self._table,
                 Key={"pk": {"S": counter_key(self._marker, window)}},
                 UpdateExpression="ADD n :one SET expires_at = if_not_exists(expires_at, :expiry)",
-                ConditionExpression=CONDITION,
-                ExpressionAttributeValues={":one": {"N": "1"}, ":budget": {"N": str(self._budget)},
-                                           ":expiry": {"N": str(expiry)}, ":num": {"S": "N"},
-                                           ":zero": {"N": "0"}},
+                ConditionExpression=self._condition,
+                ExpressionAttributeValues={":one": {"N": "1"}, ":expiry": {"N": str(expiry)}, **self._counts},
                 ReturnValuesOnConditionCheckFailure="ALL_OLD")
         except Exception as e:                                       # noqa: BLE001 - classify, never leak
             code = _error_code(e)
             if code == "ConditionalCheckFailedException":
                 reason = "rate_budget_exhausted" if _exhausted_counter(e, self._budget) else "rate_counter_invalid"
                 raise RateLimitDenied(reason) from None
+            if _wrong_counter_type(e):
+                raise RateLimitDenied("rate_counter_invalid") from None
             if code in STORE_UNAVAILABLE_CODES or _is_unreachable(e):
                 raise RateLimitDenied("rate_store_unavailable") from None
             if _is_timeout(e):
