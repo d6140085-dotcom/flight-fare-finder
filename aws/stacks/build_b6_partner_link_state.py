@@ -6,13 +6,14 @@ Creates, and only creates:
   * DynamoDB table `partner_link_state`: partition key `pk` (String), no sort key, on-demand,
     TTL on `expires_at` (asynchronous cleanup only; correctness never depends on it), default
     encryption (no SSESpecification), Retain on delete/replace.
-    Items: `rate#<marker digest>#<window>` counters (B6-3D global rate limiter); `link#...`
-    cache entries are reserved for the later cache change and NOT permitted by the statement
-    below.
+    Items: `rate#<marker digest>#<window>` counters (B6-3D global rate limiter) and
+    `link#v1#<sha256>` partner-link cache entries (B6-3D link cache).
 
-The parser-role statement (`--policy`) is the minimum the rate limiter needs: `dynamodb:UpdateItem`
-on this table only, restricted to `rate#*` partition keys. No GetItem, PutItem, DeleteItem, Query,
-Scan, batch or table-management action; no change to `notification_history`, the notification
+The parser-role statements (`--policy`) are the minimum the rate limiter and the link cache need,
+on this table only: `dynamodb:UpdateItem` restricted to `rate#*` partition keys (counters), and
+`dynamodb:GetItem` + `dynamodb:PutItem` restricted to `link#*` partition keys (cache). No
+DeleteItem, Query, Scan, batch or table-management action; UpdateItem is never allowed on
+`link#*` nor Get/PutItem on `rate#*`; no change to `notification_history`, the notification
 role, the wrapper role or SSM. The parser role name is not assumed here: it is verified (read-only)
 before B3 and the statement is attached in the B3 change set.
 
@@ -38,7 +39,7 @@ statement if needed; the retained table is harmless and can be deleted later aft
 
 Usage:
   python3 aws/stacks/build_b6_partner_link_state.py                 # table template
-  python3 aws/stacks/build_b6_partner_link_state.py --policy <account-id>   # parser statement
+  python3 aws/stacks/build_b6_partner_link_state.py --policy <account-id>   # parser statements
 """
 import json
 import re
@@ -53,7 +54,7 @@ TAGS = [{"Key": "project", "Value": "flight-price-notifier"}, {"Key": "milestone
 def template():
     return {
         "AWSTemplateFormatVersion": "2010-09-09",
-        "Description": "B6-3D partner_link_state: Partner Links API rate-limit counters (no data about users)",
+        "Description": "B6-3D partner_link_state: Partner Links API rate-limit counters and link cache (no data about users)",
         "Resources": {
             "PartnerLinkState": {
                 "Type": "AWS::DynamoDB::Table",
@@ -72,21 +73,41 @@ def template():
     }
 
 
-def parser_statement(account):
+def _table_arn(account):
     if not re.fullmatch(r"[0-9]{12}", account or ""):
         raise ValueError("account id must be 12 digits")
+    return f"arn:aws:dynamodb:{REGION}:{account}:table/{TABLE}"
+
+
+def parser_statement(account):
+    """Rate limiter: atomic counter updates on rate# keys only."""
     return {
         "Sid": "B63dPartnerRateLimiter",
         "Effect": "Allow",
         "Action": ["dynamodb:UpdateItem"],
-        "Resource": f"arn:aws:dynamodb:{REGION}:{account}:table/{TABLE}",
+        "Resource": _table_arn(account),
         "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]}},
     }
 
 
+def cache_statement(account):
+    """Link cache: read and conditional write on link# keys only."""
+    return {
+        "Sid": "B63dPartnerLinkCache",
+        "Effect": "Allow",
+        "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
+        "Resource": _table_arn(account),
+        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]}},
+    }
+
+
+def parser_statements(account):
+    return [parser_statement(account), cache_statement(account)]
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--policy":
-        json.dump({"Version": "2012-10-17", "Statement": [parser_statement(sys.argv[2])]}, sys.stdout, indent=2)
+        json.dump({"Version": "2012-10-17", "Statement": parser_statements(sys.argv[2])}, sys.stdout, indent=2)
     elif len(sys.argv) == 1:
         json.dump(template(), sys.stdout, indent=2)
     else:

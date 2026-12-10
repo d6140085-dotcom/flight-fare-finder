@@ -110,6 +110,21 @@ class AllowLimiter:
         return True
 
 
+class NullCache:
+    """Test stand-in for linkcache.LinkCache that always misses and accepts the write (the real
+    cache is tested in test_m14_partner_cache.py). Counts lookups and stores."""
+    def __init__(self):
+        self.lookups = self.stores = 0
+
+    def lookup(self, request):
+        self.lookups += 1
+        return None, None
+
+    def store(self, request, partner_url, depart_date, previous):
+        self.stores += 1
+        return partner_url
+
+
 def settings(mode="partner_api", **kw):
     base = dict(mode="live", fare_api="v3", fetch_usd=False, message_version=2, queue_url="https://sqs.example.test/q",
                 affiliate_link_mode=mode, tp_marker=MARKER, tp_trs=TRS, partner_state_table="partner_link_state")
@@ -134,7 +149,7 @@ class Offline(unittest.TestCase):
         self.sleeps = []
         self.limiter = AllowLimiter()
         partner = {"transport": self.api, "auth_header": HEADER, "sleep": sleep or self.sleeps.append,
-                   "formats": (link_format(fpl),) if formats == "approved" else formats, "limiter": self.limiter}
+                   "formats": (link_format(fpl),) if formats == "approved" else formats, "limiter": self.limiter, "cache": NullCache()}
         return runner.run_parser(dict(EVENT), settings=s or settings(), catalog=CATALOG, token=TOKEN,
                                  reader=effects.ListReader(rows), now=NOW,
                                  transport=lambda url, headers, timeout: fare_body or fare(),
@@ -199,7 +214,7 @@ class FlowTests(Offline):
         out = runner.run_parser(dict(EVENT, dry_run=True), settings=settings(), catalog=CATALOG, token=TOKEN,
                                 reader=effects.ListReader([row("a@example.com")]), now=NOW,
                                 transport=lambda u, h, t: fare(), client_factory=lambda n: self.sqs,
-                                log=self.logs.append, partner={"transport": FakeApi(), "auth_header": HEADER, "limiter": AllowLimiter()})
+                                log=self.logs.append, partner={"transport": FakeApi(), "auth_header": HEADER, "limiter": AllowLimiter(), "cache": NullCache()})
         self.assertTrue(out["dry_run"])
         self.sqs.send_message.assert_not_called()
         self.assertTrue(any("never called in dry run" in x for x in self.logs))
@@ -317,7 +332,7 @@ class ResponseTests(Offline):
                                 reader=effects.ListReader(self.ROWS), now=NOW, transport=lambda u, h, t: fare(),
                                 client_factory=lambda n: self.sqs, log=self.logs.append,
                                 partner={"transport": api, "auth_header": None, "formats": (link_format(fpl),),
-                                         "limiter": AllowLimiter()})
+                                         "limiter": AllowLimiter(), "cache": NullCache()})
         self.assert_nothing_enqueued(out, "auth_method_unconfirmed")
         self.assertEqual(api.calls, [])
 
@@ -345,7 +360,8 @@ class UnitTests(Offline):
             with self.subTest(month), self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:
                 partnerapi.approved_partner_link(self.body(month=month), token=TOKEN, marker=MARKER, trs=TRS,
                                                  sub_id="fff-alert-v1", transport=api, auth_header=HEADER,
-                                                 formats=(link_format(fpl),), limiter=AllowLimiter())
+                                                 formats=(link_format(fpl),), limiter=AllowLimiter(),
+                                                 cache=NullCache())
             self.assertIn(e.exception.reason, ("fare_outside_subscribed_month", "invalid_subscribed_month"))
         with self.assertRaises(partnerapi.PartnerLinkUnavailable) as e:            # v1 shape: no as_of/month
             partnerapi.expected_destination(self.body(month=None, as_of=None), marker=MARKER)
@@ -456,7 +472,7 @@ class RoundTripTests(dedup.Base):
         runner.run_parser(dict(EVENT), settings=settings(), catalog=CATALOG, token=TOKEN, reader=effects.ListReader(rows),
                           now=NOW, transport=lambda u, h, t: fare(), client_factory=lambda n: sqs, log=lambda m: None,
                           partner={"transport": api, "auth_header": HEADER, "sleep": lambda s: None,
-                                   "formats": (link_format(fpl),), "limiter": AllowLimiter()})
+                                   "formats": (link_format(fpl),), "limiter": AllowLimiter(), "cache": NullCache()})
         return [json.loads(c.kwargs["MessageBody"]) for c in sqs.send_message.call_args_list]
 
     def consumer(self, formats):

@@ -89,6 +89,14 @@ class FakeDdb:
             self.items[pk] = {"n": (n or 0) + 1, "expires_at": item.get("expires_at", expiry) if item else expiry}
             return {}
 
+    # minimal link-cache surface so the production path (real limiter + real cache) can run:
+    # an empty cache that accepts writes (the cache itself is tested in test_m14_partner_cache.py)
+    def get_item(self, **kw):
+        return {}
+
+    def put_item(self, **kw):
+        return {}
+
 
 class Clock:
     def __init__(self, t):
@@ -410,7 +418,8 @@ class RetryIntegrationTests(unittest.TestCase):
                                                   "depart_date": "2026-12-11", "return_date": "2026-12-18"}}
         with self.assertRaises(partnerapi.PartnerLinkUnavailable):
             partnerapi.approved_partner_link(body, token=TOKEN, marker=MARKER, trs=TRS, sub_id="fff-alert-v1",
-                                             limiter=limiter(store), transport=Transport(), auth_header="X-Access-Token")
+                                             limiter=limiter(store), cache=prod.NullCache(), transport=Transport(),
+                                             auth_header="X-Access-Token")
         self.assertEqual(store.calls, 0)
         self.assertIn("cache hit returns a link without any HTTP request", ratelimit.__doc__)
 
@@ -424,7 +433,8 @@ class RunnerIntegrationTests(prod.Offline):
                                  transport=lambda u, h, t: prod.fare(), client_factory=factory or (lambda n: self.sqs),
                                  log=self.logs.append,
                                  partner={"transport": prod.FakeApi(), "auth_header": prod.HEADER, "sleep": lambda s: None,
-                                          "formats": (prod.link_format(prod.fpl),), **({"limiter": lim} if lim else {})})
+                                          "formats": (prod.link_format(prod.fpl),), **({"limiter": lim} if lim else {}),
+                                          **({"cache": prod.NullCache()} if lim else {})})
 
     def test_L_lambda_async_retry_acquires_again(self):
         store = FakeDdb()
@@ -515,7 +525,13 @@ class InfrastructureTests(unittest.TestCase):
 
     def test_parser_statement_is_minimal(self):
         mod = self.load()
-        st = mod.parser_statement("123456789012")                      # synthetic account id
+        rate, cache = mod.parser_statements("123456789012")             # synthetic account id
+        self.assertEqual((cache["Action"], cache["Condition"]),
+                         (["dynamodb:GetItem", "dynamodb:PutItem"],
+                          {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]}}))
+        self.assertEqual(cache["Resource"], rate["Resource"])
+        st = mod.parser_statement("123456789012")
+        self.assertEqual(st, rate)
         self.assertEqual(st["Action"], ["dynamodb:UpdateItem"])
         self.assertEqual(st["Resource"], "arn:aws:dynamodb:ap-southeast-2:123456789012:table/partner_link_state")
         self.assertEqual(st["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]}})
