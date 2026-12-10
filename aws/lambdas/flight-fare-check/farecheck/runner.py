@@ -9,7 +9,7 @@ Live mode fans out to the parser, passing the resolved month and the scheduler's
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import linkcache, matching, months, partnerapi, ratelimit, status, workitems
+from . import enqueue, linkcache, matching, months, partnerapi, ratelimit, status, workitems
 from .config import ConfigError
 from .effects import DryRunPublisher, DryRunViolation, SqsPublisher
 from .travelpayouts import OK, Client
@@ -108,9 +108,13 @@ def parse_event(event, catalog, now):
 
 
 def run_parser(event, *, settings, catalog, token, reader, now, transport=None, client_factory=None, log=print,
-               partner=None, remaining_ms=None):
+               partner=None, remaining_ms=None, enqueue_opts=None):
     """`partner`: test injection for the Partner Links API (dict of approved_partner_link keyword
-    arguments, e.g. transport, auth_header, formats, sleep). Production passes nothing."""
+    arguments, e.g. transport, auth_header, formats, sleep). `enqueue_opts`: test injection for
+    enqueue.deliver (sleep, rand). Production passes neither.
+
+    Raises enqueue.EnqueueIncomplete (data-free) after trying every recipient when any message
+    was not confirmed by SQS, so Lambda's bounded async retry re-runs the work item (B6-3D)."""
     dry_run = settings.dry_run or event.get("dry_run") is True   # a payload can only turn it on
     try:
         item, as_of = parse_event(event, catalog, now)
@@ -157,10 +161,15 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
                             "partner_link": e.reason, "not_enqueued": len(bodies)})
                 return out
             bodies = [dict(b, aviasales_partner_url=link) for b in bodies]
-    for body in bodies:
-        publisher.send(body)
-    out.update({"cheapest_twd": o.price, "matched": len(bodies), "skipped": ev.skipped})
-    log(f"{item.key}: enqueued {len(bodies)}{' (DRY_RUN, nothing sent)' if dry_run else ''}, skipped {ev.skipped}")
+    result = enqueue.deliver(bodies, publisher.send, remaining_ms=remaining_ms, log=log, label=f"{item.key}: ",
+                             reraise=(DryRunViolation,), **(enqueue_opts or {}))
+    out.update({"cheapest_twd": o.price, "matched": len(bodies), "skipped": ev.skipped,
+                "enqueue": result.counters()})
+    if not result.complete:
+        log(f"{item.key}: enqueue incomplete: {result.summary()}")
+        raise enqueue.EnqueueIncomplete(f"{item.key}: enqueue incomplete: {result.summary()}")
+    log(f"{item.key}: enqueued {len(bodies)}{' (DRY_RUN, nothing sent)' if dry_run else ''}, skipped {ev.skipped}"
+        + ("" if dry_run else f" ({result.summary()})"))
     return out
 
 
