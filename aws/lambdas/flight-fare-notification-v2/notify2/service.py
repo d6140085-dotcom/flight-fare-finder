@@ -264,7 +264,9 @@ def process(m, delivery_id, now, deps, enqueued_at=None):
     month, month_source = keys.resolve_month(m)
     subscription_keys(m, route)  # malformed keys: dropped here, before any history write
     # B3 Stage 0-A: the consumer enforces the canary gate itself (stale, duplicate or unexpected
-    # messages included) on the message's explicit month; nothing is read, claimed or sent first
+    # messages included) on the message's explicit month, before any history read, claim or
+    # Resend call. (The deployed handler has already loaded its dependencies, including the
+    # dedup pepper, at initialisation; nothing per-message is read or written before this.)
     refused = deps.settings.delivery_scope.check(route=route, month=m.get("month"), email=email)
     if refused:
         deps.log(f"{tag(email, route)} {month}: rejected ({refused}; canary gate, nothing sent or recorded)")

@@ -15,6 +15,7 @@ import dataclasses
 import importlib
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,34 @@ class ConfigTests(unittest.TestCase):
                     fc.from_env(env)
                 for secret in (v, DIGEST, INBOX) if v else (DIGEST, INBOX):
                     self.assertNotIn(secret, str(e.exception))
+
+    def test_empty_values_count_as_unset(self):
+        """Empty or whitespace-only CANARY_* = unset: missing in the canary scope (fail closed),
+        ignored in the disabled scope (a template may pass empty parameters)."""
+        empty = {name: v for name in fc.CANARY_VARS for v in ("",)}
+        blank = {name: "   " for name in fc.CANARY_VARS}
+        for env in (empty, blank, dict(empty, DELIVERY_SCOPE=""), dict(blank, DELIVERY_SCOPE="disabled")):
+            with self.subTest(env=sorted(env.items())):
+                self.assertEqual(fc.from_env(env), fc.DISABLED_SCOPE)
+                self.assertFalse(fconfig.Settings.from_env(dict(env, FARECHECK_MODE="live")).delivery_scope.is_canary)
+                if dedup.AVAILABLE:
+                    self.assertFalse(nconfig.Settings.from_env(env).delivery_scope.is_canary)
+        for name in fc.CANARY_VARS:
+            for value in ("", "  "):
+                with self.subTest(missing=name, value=repr(value)), self.assertRaises(fc.CanaryConfigError):
+                    fc.from_env(dict(CANARY_ENV, **{name: value}))
+
+    def test_route_and_month_alone_never_suffice(self):
+        env = {k: v for k, v in CANARY_ENV.items() if k != "CANARY_RECIPIENT_SHA256"}
+        with self.assertRaises(fc.CanaryConfigError):
+            fc.from_env(env)
+        with self.assertRaises(fc.CanaryConfigError):
+            fc.Scope(mode="canary", route="TPE-TYO", month="2026-12")
+        if dedup.AVAILABLE:
+            with self.assertRaises(nconfig.ConfigError):
+                nconfig.Settings.from_env(env)
+        with self.assertRaises(fconfig.ConfigError):
+            fconfig.Settings.from_env(dict(env, FARECHECK_MODE="live", NOTIFY_MESSAGE_VERSION="2"))
 
     def test_unknown_and_general_scopes_are_refused(self):
         for value, words in (("general", "not available in this release"), ("production", "must be"),
@@ -332,6 +361,31 @@ class ConsumerTests(dedup.Base):
         r = self.run_msg(bad, self.at(1), d=self.consumer())
         self.assertTrue(r.startswith("blocked:"), r)
         self.assertEqual((self.resend.deliveries, self.history_rows()), ([], 0))
+
+    def test_deployed_handler_drops_rejections_permanently(self):
+        """handler.handle (the SQS entry point): a non-allowlisted message is not a batch failure
+        (SQS deletes it; no retry loop), calls no Resend, writes no history, is never reported as
+        sent, and its log line carries a data-free reason and no address."""
+        npl = importlib.import_module(f"{__package__}.test_m14_notify_partner_links" if __package__
+                                      else "test_m14_notify_partner_links")
+        h = npl.load_handler()
+        msgs = self.messages(["user0@example.com", INBOX])
+        d = self.consumer()
+        event = {"Records": [{"messageId": f"mid-{i}", "body": json.dumps(msgs["user0@example.com"]),
+                              "attributes": {"SentTimestamp": str(int(prod.NOW.timestamp() * 1000))}}
+                             for i in range(3)]}                         # incl. two redeliveries
+        for attempt in range(2):
+            self.assertEqual(h.handle(event, d, now_fn=lambda: self.at(1)), {"batchItemFailures": []})
+        self.assertEqual((self.resend.deliveries, self.history_rows()), ([], 0))
+        rejected = [x for x in self.logs if "rejected (canary_recipient_mismatch" in x]
+        self.assertEqual(len(rejected), 6)
+        self.assertFalse(any(re.search(r": sent[ :]", x) for x in self.logs))   # service's "sent" outcome line
+        self.assert_clean_logs()
+        ok = {"Records": [{"messageId": "mid-ok", "body": json.dumps(msgs[INBOX]),
+                           "attributes": {"SentTimestamp": str(int(prod.NOW.timestamp() * 1000))}}]}
+        self.assertEqual(h.handle(ok, d, now_fn=lambda: self.at(2)), {"batchItemFailures": []})
+        self.assertEqual(self.resend.deliveries, [INBOX])
+        self.assertEqual(sum(bool(re.search(r": sent[ :]", x)) for x in self.logs), 1)   # the pattern does match a send
 
     def test_disabled_scope_is_unchanged(self):
         msgs = self.messages(["user0@example.com", INBOX])

@@ -16,12 +16,21 @@ Delivery scopes (DELIVERY_SCOPE, an explicit setting; nothing is inferred from o
   general   future production delivery: NOT available in this release (ConfigError). Widening
             delivery needs a separately approved, reviewed change; nothing falls back to it.
 
-Canary settings (only with DELIVERY_SCOPE=canary; any of them set in another scope is an error):
+Canary settings (only with DELIVERY_SCOPE=canary; a non-empty value in another scope is an
+error). An empty or whitespace-only value counts as UNSET in every scope: with DELIVERY_SCOPE=canary
+that means "missing" (ConfigError, fail closed); in the disabled scope it carries no information
+and is accepted, so a deployment template may pass empty parameters. Route and month alone never
+suffice: CANARY_RECIPIENT_SHA256 is always required in the canary scope.
   CANARY_ROUTE                 "AAA-BBB" (upper-case IATA codes, as in messages)
   CANARY_MONTH                 "YYYY-MM" (the departure month of the message stream)
   CANARY_RECIPIENT_SHA256      64 lower-case hex: recipient_digest(test address), computed
                                offline (aws/scripts/canary_recipient_digest.py). The address
                                itself is never configured, committed or logged.
+
+Canary mode intentionally DROPS every other recipient's alert on the consumer side
+(`rejected:canary_*`: no Resend call, no history record, removed from the queue, never retried)
+and enqueues nothing for them on the producer side. It is a controlled test mode, not a general
+production delivery mode.
 
 Errors and reasons never contain the configured values or the recipient address.
 """
@@ -106,7 +115,8 @@ DISABLED_SCOPE = Scope()
 
 
 def from_env(env):
-    """Parse DELIVERY_SCOPE and CANARY_* strictly. Unset/empty DELIVERY_SCOPE is `disabled`."""
+    """Parse DELIVERY_SCOPE and CANARY_* strictly. Unset/empty DELIVERY_SCOPE is `disabled`; an
+    empty or whitespace-only CANARY_* value is unset (missing in the canary scope -> error)."""
     mode = (env.get("DELIVERY_SCOPE") or "").strip().lower() or DISABLED
     def opt(name):
         raw = env.get(name)
