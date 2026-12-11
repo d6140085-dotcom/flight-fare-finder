@@ -82,12 +82,13 @@ def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=N
         out["dry_run_report"] = [dry_evaluator(item, rows) for item in items]
         log(f"DRY_RUN evaluated {len(items)} work item(s) in-process {plan.counts}; nothing was sent")
         return out
-    result = fanout.run([item.payload(now) for item in items], invoker.invoke, remaining_ms=remaining_ms, log=log,
-                        reraise=(DryRunViolation,))
+    result = fanout.run([item.payload(now) for item in items], invoker.invoke, keys=[item.key for item in items],
+                        remaining_ms=remaining_ms, log=log, reraise=(DryRunViolation,))
     out["fanout"] = result.counters()
     if not result.complete:
-        log(f"fan-out incomplete: {result.summary()}")
-        raise fanout.FanOutIncomplete(f"fan-out incomplete: {result.summary()}")
+        detail = f"fan-out incomplete: {result.summary()} as_of={out['as_of']} {result.item_summary()}"
+        log(detail)
+        raise fanout.FanOutIncomplete(detail)          # -> wrapper OnFailure destination (B3 Stage 0-C)
     log(f"fanned out {len(items)} work item(s) {plan.counts}: {', '.join(out['work_items'])}")
     return out
 
