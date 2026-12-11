@@ -27,6 +27,7 @@ def deps():
         # B6-3A: a deployment must choose AFFILIATE_LINK_MODE; unset means `disabled` (no
         # reference-fare email at all), never an affiliate mode nobody approved
         settings = config.Settings.from_env(link_mode_default="disabled")
+        config.require_delivery_scope(settings)     # B3 Stage 0-A: no delivery outside the canary scope
         if settings.email_template == "m1":
             print("template: ERROR EMAIL_TEMPLATE=m1 selects the legacy M1 email, which is disabled; "
                   "every email will be blocked (a previous Lambda version is not automatically compliant: "

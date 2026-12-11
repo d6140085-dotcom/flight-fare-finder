@@ -638,11 +638,21 @@ class ModeConfigTests(unittest.TestCase):
 
     def test_deployed_handler_settings_default_to_disabled(self):
         """handler.deps() (the deployed entry point) with AFFILIATE_LINK_MODE unset -> disabled;
-        only an explicit value selects another mode. No AWS call: the pepper read is stubbed."""
+        only an explicit value selects another mode, and (B3 Stage 0-A) a delivery-capable mode
+        only inside DELIVERY_SCOPE=canary. No AWS call: the pepper read is stubbed."""
         h = load_handler()
+        canary_env = {"DELIVERY_SCOPE": "canary", "CANARY_ROUTE": "TPE-TYO", "CANARY_MONTH": "2026-12",
+                      "CANARY_RECIPIENT_SHA256": "0" * 64}                       # synthetic
+        for mode in ("direct", "partner_api"):
+            with self.subTest(refused=mode), mock.patch.dict("os.environ", dict(dedup.ddb_local.FAKE_ENV,
+                                                                               AFFILIATE_LINK_MODE=mode), clear=True), \
+                    mock.patch.object(h, "_param", return_value="p" * 40), mock.patch.object(h, "_deps", None), \
+                    redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as e:
+                h.deps()
+            self.assertIn("DELIVERY_SCOPE=canary", str(e.exception))
         for env, expected in (({}, "disabled"), ({"AFFILIATE_LINK_MODE": ""}, "disabled"),
-                              ({"AFFILIATE_LINK_MODE": "direct"}, "direct"),
-                              ({"AFFILIATE_LINK_MODE": "partner_api"}, "partner_api")):
+                              ({"AFFILIATE_LINK_MODE": "direct", **canary_env}, "direct"),
+                              ({"AFFILIATE_LINK_MODE": "partner_api", **canary_env}, "partner_api")):
             with self.subTest(env=env), mock.patch.dict("os.environ", dict(dedup.ddb_local.FAKE_ENV, **env), clear=True), \
                     mock.patch.object(h, "_param", return_value="p" * 40), mock.patch.object(h, "_deps", None), \
                     redirect_stdout(io.StringIO()):

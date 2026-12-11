@@ -8,6 +8,9 @@ Outcomes (logged with a subscriber hash, never an address):
                     (EMAIL_TEMPLATE=m1), or AFFILIATE_LINK_MODE=disabled, or in partner_api
                     mode a missing/invalid aviasales_partner_url: nothing sent, nothing
                     recorded, message done
+  rejected:<reason> canary gate (DELIVERY_SCOPE=canary): route, month or recipient outside the
+                    approved canary, checked before any history read, claim or Resend call:
+                    nothing sent, nothing recorded, message done (never retried)
   dropped:<reason>  permanent problem (invalid message, Resend 4xx), message done
   Retry exception   message returned to SQS (claim held by another worker, Resend 429/5xx/409
                     concurrent, network), as M1's partial-batch retry
@@ -260,6 +263,14 @@ def process(m, delivery_id, now, deps, enqueued_at=None):
     email, route, price = validate(m)
     month, month_source = keys.resolve_month(m)
     subscription_keys(m, route)  # malformed keys: dropped here, before any history write
+    # B3 Stage 0-A: the consumer enforces the canary gate itself (stale, duplicate or unexpected
+    # messages included) on the message's explicit month, before any history read, claim or
+    # Resend call. (The deployed handler has already loaded its dependencies, including the
+    # dedup pepper, at initialisation; nothing per-message is read or written before this.)
+    refused = deps.settings.delivery_scope.check(route=route, month=m.get("month"), email=email)
+    if refused:
+        deps.log(f"{tag(email, route)} {month}: rejected ({refused}; canary gate, nothing sent or recorded)")
+        return f"rejected:{refused}"
     as_of = as_of_of(m, now)
     sid = keys.subscriber_id(email, deps.pepper)
     pk = keys.stream_pk(sid, route, month)

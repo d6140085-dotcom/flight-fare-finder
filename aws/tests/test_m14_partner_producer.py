@@ -414,7 +414,7 @@ class UnitTests(Offline):
 @unittest.skipUnless(dedup.AVAILABLE, "boto3/moto not available")
 class ParityTests(unittest.TestCase):
     def test_19a_mirrored_modules_are_identical(self):
-        for name in ("searchlinks.py", "partnerlinks.py"):
+        for name in ("searchlinks.py", "partnerlinks.py", "canary.py"):
             a = (AWS / "lambdas" / "flight-fare-check" / "farecheck" / name).read_bytes()
             b = (AWS / "lambdas" / "flight-fare-notification-v2" / "notify2" / name).read_bytes()
             self.assertEqual(a, b, f"{name}: the fare-check copy differs from notify2's")

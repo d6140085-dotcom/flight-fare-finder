@@ -141,6 +141,17 @@ def run_parser(event, *, settings, catalog, token, reader, now, transport=None, 
     # One message per user and stream: overlapping rolling + fixed rows of one user that both
     # match produce one alert listing both subscriptions (R-MM-1 overlap policy).
     bodies = matching.messages(ev.matched, item, o, ev.usd_offer, v2_as_of)
+    scope = settings.delivery_scope
+    if scope.is_canary:
+        # B3 Stage 0-A producer gate: only the approved route, month and recipient may be
+        # enqueued, BEFORE any partner link, permit or cache access. Counts only in the log.
+        kept = [b for b in bodies
+                if b.get("route") == item.route and b.get("month") == item.month
+                and scope.check(route=b.get("route"), month=b.get("month"), email=b.get("email")) is None]
+        out["canary_rejected"] = len(bodies) - len(kept)
+        if out["canary_rejected"]:
+            log(f"{item.key}: canary gate rejected {out['canary_rejected']} of {len(bodies)} recipient(s)")
+        bodies = kept
     if bodies and settings.affiliate_link_mode == "partner_api":
         # B6-3B: one partner link per fare offer, created after matching and BEFORE anything is
         # enqueued; every recipient gets the same link. Any failure enqueues nothing.
