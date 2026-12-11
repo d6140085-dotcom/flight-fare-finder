@@ -352,7 +352,7 @@ class SdkConfigTests(unittest.TestCase):
             self.parser.make_client("ssm")
         self.assertIs(client.call_args_list[0].kwargs["config"], self.parser._SQS_CONFIG)
         self.assertIs(client.call_args_list[1].kwargs["config"], self.parser._DDB_CONFIG)
-        self.assertEqual(client.call_args_list[2].kwargs, {})
+        self.assertIs(client.call_args_list[2].kwargs["config"], self.parser._SSM_CONFIG)   # B3 Stage 0-B
 
     def test_effective_sdk_attempts(self):
         """Built offline (no request is made): botocore normalises the configs to total attempts."""

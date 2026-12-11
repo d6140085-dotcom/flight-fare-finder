@@ -9,7 +9,7 @@ Live mode fans out to the parser, passing the resolved month and the scheduler's
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import enqueue, linkcache, matching, months, partnerapi, ratelimit, status, workitems
+from . import enqueue, fanout, linkcache, matching, months, partnerapi, ratelimit, status, workitems
 from .config import ConfigError
 from .effects import DryRunPublisher, DryRunViolation, SqsPublisher
 from .travelpayouts import OK, Client
@@ -59,8 +59,11 @@ class DryRunEvaluator:
         return out
 
 
-def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=None, log=print):
-    """`now` is the scheduler's single as_of instant for this run."""
+def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=None, log=print, remaining_ms=None):
+    """`now` is the scheduler's single as_of instant for this run. `remaining_ms`: the Lambda
+    context's remaining-time callback (None offline). Live fan-out: one Invoke attempt per work
+    item, classified (fanout.py); raises fanout.FanOutIncomplete (data-free) after the loop if
+    any item was not confirmed."""
     if settings.dry_run:
         if dry_evaluator is None or invoker is not None:
             raise DryRunViolation("dry run requires the in-process evaluator and no invoker; refusing to run")
@@ -79,8 +82,12 @@ def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=N
         out["dry_run_report"] = [dry_evaluator(item, rows) for item in items]
         log(f"DRY_RUN evaluated {len(items)} work item(s) in-process {plan.counts}; nothing was sent")
         return out
-    for item in items:
-        invoker.invoke(item.payload(now))
+    result = fanout.run([item.payload(now) for item in items], invoker.invoke, remaining_ms=remaining_ms, log=log,
+                        reraise=(DryRunViolation,))
+    out["fanout"] = result.counters()
+    if not result.complete:
+        log(f"fan-out incomplete: {result.summary()}")
+        raise fanout.FanOutIncomplete(f"fan-out incomplete: {result.summary()}")
     log(f"fanned out {len(items)} work item(s) {plan.counts}: {', '.join(out['work_items'])}")
     return out
 
