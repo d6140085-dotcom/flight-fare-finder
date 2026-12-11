@@ -501,7 +501,8 @@ class ConfigTests(unittest.TestCase):
         src = (AWS / "lambdas" / "flight-fare-check" / "parser.py").read_text(encoding="utf-8")
         self.assertIn('allowed = {"ssm"} if dry_run else {"ssm", "sqs"}', src)
         self.assertIn('if not dry_run and settings.affiliate_link_mode == "partner_api":', src)
-        self.assertIn('Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 1, "mode": "standard"})', src)
+        self.assertIn('Config(connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 1, "mode": "standard"})', src)
+        self.assertNotIn('retries={"max_attempts"', src)        # client-config max_attempts counts retries
 
 
 class InfrastructureTests(unittest.TestCase):

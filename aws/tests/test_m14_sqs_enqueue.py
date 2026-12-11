@@ -326,7 +326,7 @@ class ResponseValidationTests(unittest.TestCase):
 
 class SdkConfigTests(unittest.TestCase):
     """Finding 2: the parser's SQS client makes exactly one SDK attempt with explicit timeouts;
-    the DynamoDB config is unchanged."""
+    the DynamoDB client makes one SDK attempt too (see test_m14_sdk_retry_config.py)."""
     @classmethod
     def setUpClass(cls):
         for name in [n for n in sys.modules if (n == "boto3" or n.startswith("boto3."))
@@ -340,9 +340,10 @@ class SdkConfigTests(unittest.TestCase):
         self.assertEqual((c.connect_timeout, c.read_timeout, c.retries), (2, 3, {"total_max_attempts": 1, "mode": "standard"}))
         self.assertEqual(enqueue.ATTEMPT_BUDGET_MS, (2 + 3 + 1) * 1000)
 
-    def test_dynamodb_config_is_unchanged(self):
+    def test_dynamodb_config_is_single_attempt(self):
         c = self.parser._DDB_CONFIG
-        self.assertEqual((c.connect_timeout, c.read_timeout, c.retries), (2, 2, {"max_attempts": 1, "mode": "standard"}))
+        self.assertEqual((c.connect_timeout, c.read_timeout, c.retries),
+                         (2, 2, {"total_max_attempts": 1, "mode": "standard"}))
 
     def test_make_client_uses_the_service_config(self):
         with mock.patch.object(self.parser.boto3, "client") as client:
@@ -360,9 +361,7 @@ class SdkConfigTests(unittest.TestCase):
         sqs = boto3.client("sqs", config=self.parser._SQS_CONFIG, **kw)
         ddb = boto3.client("dynamodb", config=self.parser._DDB_CONFIG, **kw)
         self.assertEqual(sqs.meta.config.retries, {"total_max_attempts": 1, "mode": "standard"})
-        # pre-existing, deliberately unchanged here: client-config max_attempts counts RETRIES, so
-        # the DynamoDB client makes up to 2 attempts (reported in the PR, not changed)
-        self.assertEqual(ddb.meta.config.retries, {"total_max_attempts": 2, "mode": "standard"})
+        self.assertEqual(ddb.meta.config.retries, {"total_max_attempts": 1, "mode": "standard"})
         self.assertEqual((sqs.meta.config.connect_timeout, sqs.meta.config.read_timeout), (2, 3))
 
     def test_amplification_is_bounded(self):

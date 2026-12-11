@@ -17,8 +17,10 @@ from farecheck import config, effects, enqueue, runner
 _token = None
 
 # One conditional update per permit: short timeouts and no SDK retry (a retried update could be
-# applied twice; an unknown outcome fails closed as rate_acquire_unknown instead)
-_DDB_CONFIG = Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 1, "mode": "standard"})
+# applied twice; an unknown outcome fails closed as rate_acquire_unknown instead). Exactly ONE SDK
+# HTTP attempt per call: "total_max_attempts" counts the initial request. (The client-config key
+# "max_attempts" counts RETRIES, so {"max_attempts": 1} meant up to 2 attempts; fixed in B6-3D.)
+_DDB_CONFIG = Config(connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 1, "mode": "standard"})
 
 # B6-3D SQS: exactly one SDK attempt per SendMessage call ("total_max_attempts" includes the
 # initial request), short explicit timeouts; enqueue.deliver owns the bounded retries and the
