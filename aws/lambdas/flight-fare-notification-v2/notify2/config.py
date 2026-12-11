@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from decimal import Decimal
 
+from . import canary
+
 FALSE_WORDS = {"0", "false", "no", "off"}
 # AFFILIATE_LINK_MODE (B6-3A): how the labelled Aviasales affiliate link is produced.
 #   disabled     no affiliate link: every reference-fare email is blocked (condition 3)
@@ -47,6 +49,7 @@ class Settings:
     email_template: str = "reference"           # EMAIL_TEMPLATE: reference (Phase 2B-2) | m1 (legacy: every email blocked)
     affiliate_link_mode: str = "direct"         # AFFILIATE_LINK_MODE: see LINK_MODES. The default keeps offline
                                                 # callers unchanged; the deployed handler defaults to `disabled`
+    delivery_scope: object = canary.DISABLED_SCOPE  # DELIVERY_SCOPE + CANARY_* (B3 Stage 0-A; canary.py)
 
     def __post_init__(self):
         if not Decimal("0") < self.max_message_age_hours < Decimal("24"):
@@ -56,6 +59,8 @@ class Settings:
             raise ConfigError("EMAIL_TEMPLATE must be `reference` or `m1`")
         if self.affiliate_link_mode not in LINK_MODES:
             raise ConfigError("AFFILIATE_LINK_MODE must be one of " + ", ".join(LINK_MODES))
+        if not isinstance(self.delivery_scope, canary.Scope):
+            raise ConfigError("delivery_scope must be a canary.Scope")
         if not self.lambda_timeout_seconds < self.claim_seconds < self.queue_visibility_seconds:
             raise ConfigError("CLAIM_SECONDS must be above the Lambda timeout and below the queue visibility "
                               "timeout, so a crashed claim expires before SQS redelivers the message")
@@ -73,6 +78,10 @@ class Settings:
         (and so no reference-fare email); offline callers keep "direct"."""
         env = os.environ if env is None else env
         try:
+            scope = canary.from_env(env)
+        except canary.CanaryConfigError as e:
+            raise ConfigError(str(e)) from None
+        try:
             return cls(floor_hours=Decimal(env.get("NOTIFY_FLOOR_HOURS") or "24"),
                        realert_pct=Decimal(env.get("REALERT_PCT") or "20"),
                        realert_abs_twd=Decimal(env.get("REALERT_ABS_TWD") or "2000"),
@@ -86,8 +95,18 @@ class Settings:
                        queue_visibility_seconds=int(env.get("QUEUE_VISIBILITY_SECONDS") or 180),
                        max_message_age_hours=Decimal(env.get("MAX_MESSAGE_AGE_HOURS") or "20"),
                        email_template=(env.get("EMAIL_TEMPLATE") or "reference").strip().lower(),
-                       affiliate_link_mode=(env.get("AFFILIATE_LINK_MODE") or link_mode_default).strip().lower())
+                       affiliate_link_mode=(env.get("AFFILIATE_LINK_MODE") or link_mode_default).strip().lower(),
+                       delivery_scope=scope)
         except (ArithmeticError, ValueError) as e:
             if isinstance(e, ConfigError):
                 raise
             raise ConfigError(f"invalid setting: {e}") from None
+
+
+def require_delivery_scope(settings):
+    """Deployed notification lock (B3 Stage 0-A): an affiliate mode other than `disabled` can
+    deliver reference-fare emails, and is refused unless DELIVERY_SCOPE=canary."""
+    try:
+        canary.require_scope_for_delivery(settings.delivery_scope, settings.affiliate_link_mode != "disabled")
+    except canary.CanaryConfigError as e:
+        raise ConfigError(str(e)) from None

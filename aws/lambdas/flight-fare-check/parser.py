@@ -38,6 +38,7 @@ def make_client(service):
 def handler(event, context):
     global _token
     settings = config.Settings.from_env()          # ConfigError before any AWS client
+    config.require_delivery_scope(settings)        # B3 Stage 0-A: live partner_api only in the canary scope
     dry_run = settings.dry_run or event.get("dry_run") is True
     # B6-3D: DynamoDB (the rate-limit counter) only in live partner_api mode
     allowed = {"ssm"} if dry_run else {"ssm", "sqs"}

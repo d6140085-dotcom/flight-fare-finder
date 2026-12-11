@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 
+from . import canary
+
 HERE = Path(__file__).resolve().parent
 FALSE_WORDS = {"0", "false", "no", "off"}
 DRY_RUN, LIVE = "dry_run", "live"
@@ -112,10 +114,16 @@ class Settings:
     partner_sub_id: str = "fff-alert-v1"    # PARTNER_SUB_ID: fixed Sub ID, no personal data
     partner_state_table: str = None         # PARTNER_STATE_TABLE: rate-limit counters (partner_api only; B6-3D)
     partner_rate_budget: int = 30           # PARTNER_RATE_BUDGET: permits per 60 s window, 1-30 (partner_api only)
+    delivery_scope: object = canary.DISABLED_SCOPE  # DELIVERY_SCOPE + CANARY_* (B3 Stage 0-A; canary.py)
 
     def __post_init__(self):
         if self.affiliate_link_mode not in LINK_MODES:
             raise ConfigError("AFFILIATE_LINK_MODE must be one of " + ", ".join(LINK_MODES))
+        if not isinstance(self.delivery_scope, canary.Scope):
+            raise ConfigError("delivery_scope must be a canary.Scope")
+        if self.delivery_scope.is_canary and self.message_version != 2:
+            # the notification enforces the gate on the message's explicit month (v2 only)
+            raise ConfigError("DELIVERY_SCOPE=canary requires NOTIFY_MESSAGE_VERSION=2")
         if not SUB_ID_RE.match(self.partner_sub_id or ""):
             raise ConfigError("PARTNER_SUB_ID must be 1-32 letters, digits, '-' or '_'")
         if self.affiliate_link_mode == "partner_api":
@@ -150,6 +158,10 @@ class Settings:
         api = (env.get("FARE_API") or "v1").strip().lower()
         if api not in ("v1", "v3"):
             raise ConfigError("FARE_API must be v1 or v3")
+        try:
+            scope = canary.from_env(env)
+        except canary.CanaryConfigError as e:
+            raise ConfigError(str(e)) from None
         return cls(mode=mode, fare_api=api, fetch_usd=flag(env, "FETCH_USD", True),
                    v3_limit=bounded_int(env, "V3_LIMIT", 30, 1, 1000),
                    max_work_items=bounded_int(env, "MAX_WORK_ITEMS", 500, 1, 10000),
@@ -164,7 +176,18 @@ class Settings:
                    tp_trs=(env.get("TP_TRS") or "").strip() or None,
                    partner_sub_id=(env.get("PARTNER_SUB_ID") or "fff-alert-v1").strip(),
                    partner_state_table=(env.get("PARTNER_STATE_TABLE") or "").strip() or None,
-                   partner_rate_budget=_budget(env.get("PARTNER_RATE_BUDGET")))
+                   partner_rate_budget=_budget(env.get("PARTNER_RATE_BUDGET")),
+                   delivery_scope=scope)
+
+
+def require_delivery_scope(settings):
+    """Deployed parser lock (B3 Stage 0-A): live partner_api is the only parser configuration that
+    can lead to a delivered reference-fare email, and it is refused unless DELIVERY_SCOPE=canary."""
+    try:
+        canary.require_scope_for_delivery(settings.delivery_scope,
+                                          not settings.dry_run and settings.affiliate_link_mode == "partner_api")
+    except canary.CanaryConfigError as e:
+        raise ConfigError(str(e)) from None
 
 
 def _budget(raw):
