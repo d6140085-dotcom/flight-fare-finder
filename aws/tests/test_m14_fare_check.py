@@ -559,6 +559,7 @@ class Aws:
         with mock.patch.object(m1.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(json.dumps(body).encode())), \
              mock.patch.dict("os.environ", {"FARE_QUEUE_URL": "https://sqs.example/q"}):
             m1.handler(json.loads(Payload), None)
+        return {"StatusCode": 202}             # an accepted Event invocation (B3 Stage 0-B confirmation)
 
 
 class FixedNow(datetime):

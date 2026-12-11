@@ -10,10 +10,14 @@ from datetime import datetime, timezone
 
 import boto3
 
-from notify2 import config, history, keys, partnerlinks, searchlinks, service
+from notify2 import config, history, keys, partnerlinks, searchlinks, sdkconfig, service
 
-_ssm = boto3.client("ssm")
-_ddb = boto3.resource("dynamodb")
+# B3 Stage 0-B: explicit SDK retry/timeout profiles (notify2/sdkconfig.py). The history writes
+# are retry-safe after a lost acknowledgement (conditional + idempotent re-read, or the
+# transaction's ClientRequestToken), so one bounded SDK retry replaces legacy mode's 10.
+_ssm = boto3.client("ssm", config=sdkconfig.config("ssm_read"))
+_ddb = boto3.resource("dynamodb", config=sdkconfig.config("ddb_notification_history"))
+_subs = boto3.resource("dynamodb", config=sdkconfig.config("ddb_subscriptions_read"))
 _deps = None
 
 
@@ -43,10 +47,11 @@ def deps():
             return cfg
         _deps = service.Deps(
             settings=settings,
-            history=history.History(_ddb.Table(history.TABLE), boto3.client("dynamodb")),
+            history=history.History(_ddb.Table(history.TABLE),
+                                    boto3.client("dynamodb", config=sdkconfig.config("ddb_notification_history"))),
             pepper=_param(settings.pepper_param),          # fail closed: no pepper -> exception -> retry
             resend_cfg=resend_cfg,
-            subscriptions=_ddb.Table("subscriptions") if settings.recheck_subscription else None,
+            subscriptions=_subs.Table("subscriptions") if settings.recheck_subscription else None,
             cities=json.loads(os.environ.get("CITIES") or "{}"), airlines=json.loads(os.environ.get("AIRLINES") or "{}"),
             **link_deps(os.environ))
     return _deps

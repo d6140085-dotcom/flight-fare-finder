@@ -82,12 +82,14 @@ class LambdaInvoker:
         self.function_name, self._factory, self._client = function_name, client_factory, None
 
     def invoke(self, payload):
+        """One Invoke attempt (InvocationType=Event); the response is returned for the caller
+        to confirm (fanout.accepted: StatusCode 202). Never retried here."""
         if payload.get("dry_run"):
             raise DryRunViolation("dry-run payload on the live fan-out")
         if self._client is None:
             self._client = self._factory("lambda")
-        self._client.invoke(FunctionName=self.function_name, InvocationType="Event",
-                            Payload=json.dumps(payload).encode())
+        return self._client.invoke(FunctionName=self.function_name, InvocationType="Event",
+                                   Payload=json.dumps(payload).encode())
 
 
 class RecordingInvoker:
@@ -97,6 +99,7 @@ class RecordingInvoker:
 
     def invoke(self, payload):
         self.payloads.append(payload)
+        return {"StatusCode": 202}                  # the shape of an accepted Event invocation
 
 
 class TableReader:

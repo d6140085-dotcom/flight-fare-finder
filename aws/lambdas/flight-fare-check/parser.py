@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import boto3
 from botocore.config import Config
 
-from farecheck import config, effects, enqueue, runner
+from farecheck import config, effects, enqueue, runner, sdkconfig
 
 _token = None
 
@@ -27,7 +27,11 @@ _DDB_CONFIG = Config(connect_timeout=2, read_timeout=2, retries={"total_max_atte
 # Lambda time budget (enqueue.ATTEMPT_BUDGET_MS is derived from these same constants).
 _SQS_CONFIG = Config(connect_timeout=enqueue.SQS_CONNECT_TIMEOUT_S, read_timeout=enqueue.SQS_READ_TIMEOUT_S,
                      retries={"total_max_attempts": enqueue.SQS_TOTAL_MAX_ATTEMPTS, "mode": "standard"})
-_CONFIGS = {"dynamodb": _DDB_CONFIG, "sqs": _SQS_CONFIG}
+# B3 Stage 0-B: the Travelpayouts token read (SSM) gets an explicit profile too; the
+# subscriptions scan uses its own read profile (subscriptions_table below)
+_SSM_CONFIG = sdkconfig.config("ssm_read")
+_SUBSCRIPTIONS_CONFIG = sdkconfig.config("ddb_subscriptions_read")
+_CONFIGS = {"dynamodb": _DDB_CONFIG, "sqs": _SQS_CONFIG, "ssm": _SSM_CONFIG}
 
 
 def make_client(service):
@@ -47,7 +51,7 @@ def handler(event, context):
     factory = effects.guarded_factory(make_client, allowed)
     if _token is None:
         _token = effects.get_token(settings.tp_param, factory)
-    table = effects.ReadOnlyTable(boto3.resource("dynamodb").Table("subscriptions"))
+    table = effects.ReadOnlyTable(boto3.resource("dynamodb", config=_SUBSCRIPTIONS_CONFIG).Table("subscriptions"))
     return runner.run_parser(event, settings=settings, catalog=config.load_catalog(), token=_token,
                              reader=effects.TableReader(table), now=datetime.now(timezone.utc),
                              client_factory=factory,
