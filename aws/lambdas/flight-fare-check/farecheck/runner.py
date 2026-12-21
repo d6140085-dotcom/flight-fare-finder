@@ -62,8 +62,8 @@ class DryRunEvaluator:
 def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=None, log=print, remaining_ms=None):
     """`now` is the scheduler's single as_of instant for this run. `remaining_ms`: the Lambda
     context's remaining-time callback (None offline). Live fan-out: one Invoke attempt per work
-    item, classified (fanout.py); raises fanout.FanOutIncomplete (data-free) after the loop if
-    any item was not confirmed."""
+    item, classified (fanout.py); raises fanout.FanOutIncomplete after the loop if any item was
+    not confirmed. Its message is the recovery record (work-item keys only, no personal data)."""
     if settings.dry_run:
         if dry_evaluator is None or invoker is not None:
             raise DryRunViolation("dry run requires the in-process evaluator and no invoker; refusing to run")
@@ -82,13 +82,20 @@ def run_wrapper(*, settings, catalog, reader, now, invoker=None, dry_evaluator=N
         out["dry_run_report"] = [dry_evaluator(item, rows) for item in items]
         log(f"DRY_RUN evaluated {len(items)} work item(s) in-process {plan.counts}; nothing was sent")
         return out
-    result = fanout.run([item.payload(now) for item in items], invoker.invoke, keys=[item.key for item in items],
+    keys = [item.key for item in items]
+    # Run-start line: the full intended set, so even a wrapper that dies mid-loop (timeout, OOM)
+    # leaves its intended set in the log (the destination record then has only Lambda's error).
+    log(f"fan-out start as_of={out['as_of']} window={window['window'] + 1}/{window['windows']} "
+        f"intended_count={len(keys)} intended_sha256={fanout.key_set_sha256(keys)} keys={','.join(keys)}")
+    result = fanout.run([item.payload(now) for item in items], invoker.invoke, keys=keys,
                         remaining_ms=remaining_ms, log=log, reraise=(DryRunViolation,))
     out["fanout"] = result.counters()
     if not result.complete:
-        detail = f"fan-out incomplete: {result.summary()} as_of={out['as_of']} {result.item_summary()}"
-        log(detail)
-        raise fanout.FanOutIncomplete(detail)          # -> wrapper OnFailure destination (B3 Stage 0-C)
+        # Summary LOG line (metric filter, people; key lists capped) vs the complete recovery
+        # record raised as the error message (-> wrapper OnFailure destination, B3 Stage 0-C).
+        log(f"fan-out incomplete: {result.summary()} as_of={out['as_of']} {result.item_summary()}")
+        raise fanout.FanOutIncomplete(fanout.recovery_message(
+            result.recovery_record(as_of=out["as_of"], window=window, intended=keys)))
     log(f"fanned out {len(items)} work item(s) {plan.counts}: {', '.join(out['work_items'])}")
     return out
 

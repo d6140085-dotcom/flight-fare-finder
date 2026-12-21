@@ -59,25 +59,57 @@ automatic consumer.
 
 ## 4. Wrapper failure-recovery policy
 
-1. **No automatic replay.** Wrapper async retries are 0: a retried wrapper run would be a new run
-   with a new `as_of`, re-invoking every item.
-2. **Durable record.** When fan-out is incomplete the wrapper raises `FanOutIncomplete`; Lambda
-   writes the invocation record (request + error message) to `flight-wrapper-failures`. The message
-   carries the counters, `as_of`, and the work-item keys (`ORIG-DEST#YYYY-MM`, no personal data)
-   grouped as `rejected_items`, `ambiguous_items`, `not_attempted_items` (≤ 50 listed per class).
-3. **Monitoring.** `flight-parser-wrapper-fan-out-incomplete` (log metric filter), wrapper
-   errors/throttles, and `flight-wrapper-failures-not-empty`, all to the explicit alarm topic.
-4. **Recovery by class.**
-   - *Rejected* (definitely not queued: connection failed, throttled, function not ready, config
-     error) and *not attempted* (time budget, after a config error): the next scheduled run
-     (≤ 30 min) re-covers every item automatically; an operator may deliberately re-invoke a listed
-     item sooner (separately approved), after fixing a config error.
-   - *Ambiguous* (timeout, 5xx, unknown, unexpected response): the event may already be queued.
-     Check the parser's log for that item and `as_of` first; replay only if it never ran. A duplicate
-     is still handled downstream (link cache hit, same event id → `skipped:duplicate_event`, or a new
-     event under the dedup floor).
-5. **Not exactly-once.** Ambiguous invokes can duplicate work; missed items wait for the next run,
-   and a short-lived fare can be missed. No outbox or job table is introduced.
+**What Lambda keeps (AWS Lambda developer guide, "Capturing records of Lambda asynchronous
+invocations").** For an async invocation that fails, the OnFailure destination receives an
+*invocation record*: `requestContext` (request id, function ARN, `condition`, approximate invoke
+count), `requestPayload` (the original event) and `responsePayload` (for an unhandled error:
+`errorMessage`, `errorType`, `stackTrace`). Lambda does not retry a failed delivery; it emits
+`DestinationDeliveryFailures` (permissions, size limits, unsupported target). The wrapper's
+`requestPayload` is only the EventBridge schedule event: **it holds no work items**; the work-item
+set is computed at run time from a Scan of `subscriptions` and cannot be recomputed later (the
+table changes). So the record is useful only because the wrapper puts the set in `errorMessage`.
+
+**Two outputs, two purposes (`farecheck/fanout.py`, `runner.py`):**
+
+| Output | Where | Content | Use |
+|---|---|---|---|
+| run-start log line | wrapper log (30-day retention) | `fan-out start as_of=… window=… intended_count=N intended_sha256=… keys=<all keys>` | intended set even if the wrapper later dies |
+| per-item log lines | wrapper log | `fan-out: item i/N <key>: <reason> (<class>)` for every non-accepted item | partial evidence after a crash |
+| summary log line | wrapper log; `WrapperFanOutIncomplete` metric filter | counters, reasons, ≤ 50 keys per class (`MAX_LOG_KEYS`) | alarm + human triage; **not** a recovery record |
+| recovery record | `FanOutIncomplete` message → `responsePayload.errorMessage` → `flight-wrapper-failures` (14 d) | JSON `FANOUT_RECOVERY_RECORD v1`: `as_of`, window, counters, `intended_count`, `intended_sha256`, `complete`, **all** keys by class `accepted` / `rejected` / `ambiguous` / `not_attempted` | exact reconstruction |
+
+The record is bounded (`RECOVERY_MAX_BYTES` 64 KiB). With the template cap `MAX_WORK_ITEMS=500` and
+15-character keys it is ≈ 10 KiB (tests: 100, 300, 500 items). If it ever would not fit, the
+accepted list is dropped first and the record says `complete:false, omitted:[accepted]`; beyond
+that every list is cut and it says `truncated:true` with `listed_counts`. `intended_count` and
+`intended_sha256` are always kept, so `fanout.reconstruct()` reports `exact:false` rather than
+presenting a partial list as the run. An exact reconstruction requires: complete record, every
+class list equal to its counter, no key in two classes, and the SHA-256 over the sorted union equal
+to `intended_sha256`.
+
+**Manual recovery procedure (each replay separately approved; nothing is replayed automatically):**
+1. Alarm (`fan-out-incomplete`, `flight-wrapper-failures-not-empty` or wrapper Errors) → receive
+   the destination message (read-only receive; do not delete until the incident is closed).
+2. `fanout.parse_recovery_message(record["responsePayload"]["errorMessage"])` → `reconstruct()`.
+   If `exact` is false, treat every not-listed item as **unknown** (handled like ambiguous).
+3. *Rejected* (definitely not queued) and *not attempted*: re-covered by the next run that
+   selects their window (every run when the set ≤ 500; otherwise once per `windows` runs, each
+   30 min, as recorded in `window`). An operator may re-invoke them sooner, with the record's
+   `as_of`, after fixing any configuration error.
+4. *Ambiguous* (timeout, 5xx, unknown, unconfirmed response) and *unknown*: the event may already
+   be queued. Search the parser log for `<key>` around `as_of`; replay only if the parser never ran
+   for it. A duplicate is still suppressed downstream (link cache, event id
+   `skipped:duplicate_event`, dedup floor); never claim exactly-once.
+5. *Wrapper died before raising* (Lambda timeout, out of memory, crash; `errorMessage` is Lambda's
+   own text, `parse_recovery_message` returns None): take the intended set from the run-start log
+   line (check its SHA-256), mark items with a per-item failure line by that class, and treat all
+   others as unknown (step 4). The next runs re-cover them as in step 3.
+6. `DestinationDeliveryFailures` on the wrapper (new alarm): the record was lost; use step 5.
+
+**Limitations (explicit):** no outbox or job table (not authorized); a crash between invokes loses
+per-item accepted/not-attempted detail (unknown items cost a manual parser-log check); a missed item
+waits for its window's next run and a short-lived fare can be missed; log retention is 30 days and
+the queue's 14 days.
 
 ## 5. CloudFormation change impact (from `impact()`; existing logical IDs all kept)
 
@@ -101,10 +133,10 @@ deliver anything.
 | Stage | Change set | Prerequisites | Verify |
 |---|---|---|---|
 | 1 Legacy suspension | update `flight-m1-email-on-target` with the M1 builder (TriggerState=DISABLED) | queue depth 0; no producer; mapping UUID recorded | mapping `Disabled`; no notification invocations |
-| 2 Foundation | create `flight-b3-foundation`; IMPORT `flight-b3-fare-queue` (`fare_queue_import` + import-resources file) | Stage 1 | IAM simulation per §2; queue attributes unchanged; drift IN_SYNC |
+| 2 Foundation | create `flight-b3-foundation`; then (separately) IMPORT `flight-b3-fare-queue` per §10 | Stage 1 | IAM simulation per §2; `deploy_verify queue-import` passes before, `verify_queue_import_result` (IMPORT_COMPLETE + drift IN_SYNC) after |
 | 3 Data + monitoring | create `flight-b6-partner-link-state`; create `flight-b3-monitoring` (AlarmTopicArn) | topic exists and is subscribed | table TTL; alarms OK |
-| 4 Parser/wrapper package (dry run) | upload `flight-fare-check.zip` to `artifacts/flight-fare-check/<sha>.zip`; update fetch-prices (`FarecheckMode=dry_run`, schedule DISABLED) | artifact bucket; Stage 2 roles | both functions' `CodeSha256` == `ExpectedCodeSha256`; one approved dry run |
-| 5 Notification v2 + timing | update fare-queue (`fare_queue_target`), then email-on-target (`TriggerState=DISABLED`), then read the live CodeSha256 and update again with `TriggerState=ENABLED`, `VerifiedCodeSha256=<observed>` | pepper parameter exists | timing invariant with live values; CFN Rule refuses ENABLED unless hashes match |
+| 4 Parser/wrapper package (dry run) | upload `flight-fare-check.zip` to `artifacts/flight-fare-check/<sha>.zip`; update fetch-prices (`FarecheckMode=dry_run`, schedule DISABLED) | artifact bucket; Stage 2 roles; account concurrency ≥ 106 | `deploy_verify functions --stage fetch-prices` (§9) passes; one approved dry run |
+| 5 Notification v2 + timing | (a) fare-queue target (change-set gate `fare-queue-target`); (b) email-on-target with `TriggerState=DISABLED`; (c) read-back gate `notification-pre-enable`; (d) enable-only update with the report's `enable_parameters` (change-set gate `enable-trigger`); (e) `notification-post-enable` | pepper parameter exists; DLQ exists (Stage 2) | every gate in §9 passes; timing invariant with live values |
 | 6 Blocked-pipeline check | parser `FarecheckMode=live`, `NotifyMessageVersion=2`; one manual wrapper run | Stage 5 | every message ends `blocked:`; zero Resend calls |
 | 7 Schedule | `ScheduleState=ENABLED` | Stage 6 | 24–48 h of runs; alarms quiet |
 | 8 Partner API canary | **needs a reviewed template change** (AffiliateLinkMode allows only `disabled`) | external items; canary config | test-inbox only |
@@ -114,7 +146,7 @@ deliver anything.
 | Stage | Rollback | Data loss |
 |---|---|---|
 | 1 | none: the suspended state is the safe state (re-enabling M1 is never a fallback) | none |
-| 2 | delete `flight-b3-foundation` (queues are Retain: delete them deliberately); remove the queue from `flight-b3-fare-queue` by deleting that stack (Retain keeps the queue) | none (queues empty) |
+| 2 | delete `flight-b3-foundation` only after every later stage is rolled back (later stacks reference its roles and queues by ARN); queues are Retain (delete deliberately). Import failures: §10 | none (queues empty) |
 | 3 | delete the monitoring stack; the partner table is Retain | none |
 | 4 | previous fetch-prices template (M1 inline code, shared role) with the schedule DISABLED | none |
 | 5 | email-on-target with `TriggerState=DISABLED` first; then the previous template; fare-queue target → import template (removes the redrive) | messages wait in the queue (4 d) |
@@ -149,7 +181,84 @@ claim expiry (180 s), redelivery after visibility (360 s) and the Resend Idempot
    `flight-fare-queue-dlq-not-empty` (no message is failed on purpose in production).
 Each needs explicit approval at the time; none is run by this change.
 
-## 9. Remaining deployment blockers
+## 9. Artifact provenance and the trigger gate
+
+A CloudFormation parameter is only what the deployer typed, so `VerifiedCodeSha256 ==
+ExpectedCodeSha256` (template Rule `TriggerNeedsVerifiedV2Code`) is a **fail-safe, not evidence**:
+it rejects a missing (`""`, the default), malformed (AllowedPattern) or mismatching value before any
+resource changes. The evidence comes from an independent read-back (`aws/scripts/deploy_verify.py`,
+offline; it never calls AWS and only reads JSON files of read-only CLI output):
+
+1. **Bind to the commit.** The reviewer (not the deployer) checks out the reviewed main commit and
+   runs `deploy_verify.py manifest --git-sha <sha>`; it refuses a dirty tree or `HEAD != sha` and
+   rebuilds both deterministic packages → `code_sha256` per artifact, S3 key
+   `artifacts/<artifact>/<sha>.zip`. Anyone can reproduce the same hashes from the same commit.
+2. **Deploy with the trigger DISABLED** (`ArtifactGitSha=<sha>`, `ExpectedCodeSha256` from the
+   manifest). What was uploaded to S3 does not matter for the check: Lambda copies the code at
+   update time and reports its own `CodeSha256`.
+3. **Read back** (read-only: `lambda get-function-configuration` with `Environment` stripped,
+   `cloudformation describe-stacks`, `lambda get-event-source-mapping --uuid <recorded at Stage 1>`)
+   and run `deploy_verify.py functions --stage notification-pre-enable`. It fails closed unless the
+   live `CodeSha256` equals the **rebuilt** hash, handler/role/runtime/timeout/memory match, no
+   layers, `State Active`, `LastUpdateStatus Successful`, `$LATEST`, stack `*_COMPLETE` with the
+   reviewed `ArtifactGitSha`, trigger still DISABLED, and the mapping is the same UUID and queue.
+4. **Enable only from the report.** A passing report is the only source of `enable_parameters`
+   (`TriggerState=ENABLED`, `VerifiedCodeSha256=<observed>`, unchanged `ArtifactGitSha` and
+   `ExpectedCodeSha256`). Create the change set, then `deploy_verify.py change-set --kind
+   enable-trigger`: exactly one Modify of `FareQueueTrigger`, property `Enabled` only, no
+   replacement, parameters equal to the report. Any code change in the same update is refused,
+   so the read-back cannot go stale.
+5. **Post-enable read-back** (`notification-post-enable`): same hash, mapping `Enabled`, same UUID.
+
+Parser/wrapper (Stage 4) use the same read-back with `--stage fetch-prices` (both functions, one
+package, `FarecheckMode=dry_run`, `ScheduleState=DISABLED`). A wrong or missing hash at any step
+stops the stage; nothing is enabled. A separate deployment-verifier service was not needed; if one
+is wanted later it would run exactly these checks with a read-only role.
+
+## 10. Fare-queue import safety
+
+**Contract (AWS CloudFormation User Guide, "Import AWS resources into a CloudFormation stack
+manually").** On import CloudFormation validates only that the resource exists, that the template
+properties follow the resource schema, that required properties are present and that the resource
+belongs to no other stack in the Region; **it does not compare the template with the live
+configuration**, and an import operation creates, deletes and changes nothing. Every imported
+resource needs a `DeletionPolicy`; a resource can be in one stack only; drift detection after the
+import is the check that template and live queue match. `AWS::SQS::Queue` supports import and drift
+detection (Resource type support table). `MaximumMessageSize` 1,048,576 is within the documented
+range (1,024–1,048,576).
+
+**Template (`fare_queue_import`):** one resource `FareQueue`, `DeletionPolicy`/`UpdateReplacePolicy`
+Retain, the B3-A live values (visibility 180, retention 345,600, max size 1,048,576, delay 0, wait 0,
+SSE-SQS), **no** RedrivePolicy, Tags, Outputs, Parameters or Rules. Import resources file:
+`ResourceType AWS::SQS::Queue`, `LogicalResourceId FareQueue`, identifier `QueueUrl`
+(`https://sqs.ap-southeast-2.amazonaws.com/<account>/flight-fare-queue`). The queue's redrive and
+360 s visibility come later, in `fare_queue_target`, a normal UPDATE in Stage 5 behind the
+`fare-queue-target` change-set gate (only `RedrivePolicy`, `VisibilityTimeout`; no replacement).
+
+**PENDING (live state, verify immediately before the import; read-only):**
+- `sqs get-queue-attributes --attribute-names All`: equal to the template; no RedrivePolicy,
+  KMS key or RedriveAllowPolicy; queue empty and idle (trigger disabled at Stage 1).
+- `sqs list-queue-tags`: none (else add them to the template first).
+- `cloudformation describe-stack-resources --physical-resource-id <QueueUrl>`: no owning stack.
+- `cloudformation get-template-summary` on the import template: `ResourceIdentifiers ["QueueUrl"]`
+  for `FareQueue` (confirms the identifier contract from AWS, not from this repo).
+- Then `deploy_verify.py queue-import` must pass. A queue access policy, if present, is not part
+  of `AWS::SQS::Queue` and is left unchanged (reported as a note).
+
+**Failure and rollback:**
+| Failure | State | Action |
+|---|---|---|
+| change set creation fails (not found, schema, owned elsewhere, identifier) | stack `REVIEW_IN_PROGRESS`, nothing imported | delete the change set and the empty stack; fix the template; re-run the gates |
+| execution fails | `IMPORT_ROLLBACK_COMPLETE`; queue untouched, not in the stack | delete the stack (it holds no resource); investigate |
+| `IMPORT_ROLLBACK_FAILED` | unknown | stop; no further stack operation without review (Retain keeps the queue if the stack is deleted) |
+| imported but drift ≠ IN_SYNC | queue in the stack, template ≠ live | do not apply the target; either a separately approved template correction to the live values or delete the stack (Retain → queue stays, back to the start) |
+| target update fails (e.g. DLQ missing) | `UPDATE_ROLLBACK_COMPLETE`, queue back to import values | fix the dependency (Stage 2 DLQ) and retry under the gate |
+
+Ownership: after the import only `flight-b3-fare-queue` defines the queue; the M1 stacks, the
+foundation DLQ's `RedriveAllowPolicy` and the parser reference it by literal URL/ARN, which is not
+ownership. Roll back later stages before deleting the foundation stack.
+
+## 11. Remaining deployment blockers
 
 1. Artifact bucket `flight-artifacts-<account>` existence, versioning and access (unverified).
 2. `/flight/dedup-pepper` existence and type; SSM parameter key types (audit identity denied).
@@ -160,3 +269,15 @@ Each needs explicit approval at the time; none is run by this change.
    Skyscanner/Trip.com authorization, booking attribution monitoring.
 7. Stage 8 needs a separately reviewed template change to allow `partner_api`.
 8. Worst-case notification time (§8) and wrapper dry-run time remain planning risks.
+9. **Lambda account concurrency (PENDING):** reserved concurrency 5 + 1 needs an account limit of
+   at least 106 (Lambda keeps 100 unreserved); new accounts may start lower. Read-only check:
+   `lambda get-account-settings`. Otherwise Stage 4 fails and rolls back.
+10. **Fare-queue import facts (PENDING):** live attributes, tags, ownership and the identifier
+    summary (§10) must be re-read immediately before the import.
+11. **Recovery-record delivery (PENDING):** no AWS document found states an `errorMessage` length
+    limit for destination records; the record is kept ≤ 64 KiB. Confirm once, separately approved,
+    in the Stage 6 blocked-pipeline check: one wrapper run in live mode whose `PARSER_FUNCTION`
+    temporarily names a function that does not exist (nothing can be invoked; the first item is
+    rejected as a configuration error, the rest not attempted) must leave an exact record in
+    `flight-wrapper-failures`. (Throttling the parser is not a test: an asynchronous invoke is
+    accepted with 202 even when the function is throttled.)

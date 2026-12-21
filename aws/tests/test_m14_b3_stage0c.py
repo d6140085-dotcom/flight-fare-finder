@@ -321,7 +321,8 @@ class MonitoringTests(unittest.TestCase):
                 for m in ("errors", "throttles")}
         want |= {"flight-parser-async-events-dropped", "flight-parser-wrapper-fan-out-incomplete",
                  "flight-fare-queue-dlq-not-empty", "flight-parser-failures-not-empty",
-                 "flight-wrapper-failures-not-empty", "flight-fare-queue-oldest-message"}
+                 "flight-wrapper-failures-not-empty", "flight-fare-queue-oldest-message",
+                 "flight-parser-destination-delivery-failures", "flight-parser-wrapper-destination-delivery-failures"}
         self.assertEqual(names, want)
         p = self.t["Parameters"]["AlarmTopicArn"]
         self.assertNotIn("Default", p)                                  # never silently assumed
@@ -335,7 +336,7 @@ class MonitoringTests(unittest.TestCase):
         f = self.t["Resources"]["WrapperFanOutIncompleteFilter"]["Properties"]
         self.assertEqual((f["LogGroupName"], f["FilterPattern"]), ("/aws/lambda/flight-parser-wrapper", '"fan-out incomplete"'))
         src = (AWS / "lambdas" / "flight-fare-check" / "farecheck" / "runner.py").read_text(encoding="utf-8")
-        self.assertIn('detail = f"fan-out incomplete:', src)
+        self.assertIn('log(f"fan-out incomplete:', src)
 
 
 class WrapperRecoveryTests(unittest.TestCase):
@@ -357,7 +358,8 @@ class WrapperRecoveryTests(unittest.TestCase):
         keys = ["TPE-TYO#2026-12", "TPE-OSA#2026-12", "KHH-TYO#2027-01", "RMQ-TYO#2026-12", "TPE-SEL#2027-02"]
         clock = iter([60_000, 60_000, 60_000, 60_000, 1_000])
         out = fanout.run([{} for _ in keys], invoke, keys=keys, remaining_ms=lambda: next(clock), log=lambda m: None)
-        self.assertEqual(out.items, {"rejected": ["KHH-TYO#2027-01"], "ambiguous": ["TPE-OSA#2026-12"],
+        self.assertEqual(out.items, {"accepted": ["TPE-TYO#2026-12", "RMQ-TYO#2026-12"],
+                                     "rejected": ["KHH-TYO#2027-01"], "ambiguous": ["TPE-OSA#2026-12"],
                                      "not_attempted": ["TPE-SEL#2027-02"]})
         s = out.item_summary()
         self.assertEqual(s, "rejected_items=KHH-TYO#2027-01 ambiguous_items=TPE-OSA#2026-12 not_attempted_items=TPE-SEL#2027-02")
@@ -366,7 +368,7 @@ class WrapperRecoveryTests(unittest.TestCase):
     def test_listing_is_bounded(self):
         out = fanout.Outcome(total=60)
         out.items["not_attempted"] = [f"K{i}" for i in range(60)]
-        self.assertTrue(out.item_summary().endswith(",+10 more"))
+        self.assertTrue(out.item_summary().endswith(",+10 more"))         # the LOG summary only
 
     def test_config_error_lists_the_skipped_items(self):
         class Denied(Exception):
@@ -374,7 +376,8 @@ class WrapperRecoveryTests(unittest.TestCase):
         def invoke(p):
             raise Denied()
         out = fanout.run([{}, {}, {}], invoke, keys=["A#1", "B#1", "C#1"], log=lambda m: None)
-        self.assertEqual(out.items, {"rejected": ["A#1"], "ambiguous": [], "not_attempted": ["B#1", "C#1"]})
+        self.assertEqual(out.items, {"accepted": [], "rejected": ["A#1"], "ambiguous": [],
+                                     "not_attempted": ["B#1", "C#1"]})
 
     def test_wrapper_has_zero_retries_a_destination_and_an_alarm(self):
         w = b3.fetch_prices_target(ACCT)["Resources"]["WrapperInvokeConfig"]["Properties"]

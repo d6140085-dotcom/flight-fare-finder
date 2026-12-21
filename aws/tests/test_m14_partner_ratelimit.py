@@ -31,7 +31,7 @@ sqs_fake = importlib.import_module(f"{__package__}.sqs_fake" if __package__ else
 prod = importlib.import_module(f"{__package__}.test_m14_partner_producer" if __package__ else "test_m14_partner_producer")
 dedup = prod.dedup
 ddb_local = dedup.ddb_local
-from farecheck import config, effects, partnerapi, ratelimit, runner  # noqa: E402
+from farecheck import config, effects, linkcache, partnerapi, ratelimit, runner  # noqa: E402
 
 MARKER, TRS, TOKEN = prod.MARKER, prod.TRS, prod.TOKEN
 DEST = "https://www.aviasales.com/search/TPE1112TYO18121"
@@ -461,7 +461,12 @@ class RunnerIntegrationTests(prod.Offline):
         out = self.run_with(None, factory=refused)
         self.assert_nothing_enqueued(out, "rate_config_invalid")
         store = FakeDdb()
-        out = self.run_with(None, factory=lambda n: store if n == "dynamodb" else self.sqs)
+        # The real cache judges expiry by its wall clock; pin it to the fixture's NOW, or the fixed
+        # fare (departing 2026-12-11) is already expired on any later test date.
+        real_cache = linkcache.LinkCache
+        pinned = lambda client, table, **kw: real_cache(client, table, wall=lambda: prod.NOW.timestamp(), **kw)  # noqa: E731
+        with mock.patch.object(linkcache, "LinkCache", pinned):
+            out = self.run_with(None, factory=lambda n: store if n == "dynamodb" else self.sqs)
         self.assertEqual(out["matched"], 2)
         self.assertEqual(store.calls, 1)
 

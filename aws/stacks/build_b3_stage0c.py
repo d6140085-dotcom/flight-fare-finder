@@ -16,8 +16,10 @@ Stacks (existing ones keep their names and every logical ID; see `impact`):
                          destinations; the schedule stays DISABLED by default.
   flight-m1-email-on-target UPDATE (`email_on_target_target`): notification v2 package, role,
                          timeout 60 s, v2 settings; the SQS trigger (same logical ID, function and
-                         queue) is DISABLED by default and can be ENABLED only when the operator
-                         passes the verified live CodeSha256 equal to the expected package hash.
+                         queue) is DISABLED by default. Enabling it is a separate, enable-only
+                         update whose parameters come from a passing read-back gate
+                         (aws/scripts/deploy_verify.py); the template Rule that VerifiedCodeSha256
+                         equals ExpectedCodeSha256 is only a fail-safe, not evidence.
   flight-m1-subscribe-api UPDATE (`subscribe_api_target`): only the two functions' roles change.
   flight-b3-monitoring   NEW. Alarms + the FanOutIncomplete log metric filter; the alarm topic is
                          a REQUIRED parameter (never assumed).
@@ -305,14 +307,17 @@ def email_on_target_target(account):
         "Type": "String", "Default": "DISABLED", "AllowedValues": ["ENABLED", "DISABLED"],
         "Description": "ENABLED only after the v2 package is verified live (VerifiedCodeSha256)"}
     t["Parameters"]["VerifiedCodeSha256"] = {
-        "Type": "String", "Default": "",
-        "Description": "The function's live CodeSha256 observed after the code update; required to enable"}
+        "Type": "String", "Default": "", "AllowedPattern": r"^$|^[A-Za-z0-9+/]{43}=$",
+        "Description": "ONLY from a passing deploy_verify notification-pre-enable report (the OBSERVED live "
+                       "CodeSha256); a typed value is not evidence. Required to enable"}
     t["Rules"] = {
         "CanaryNeedsCompleteConfig": _canary_rule(),
         "TriggerNeedsVerifiedV2Code": {
             "RuleCondition": {"Fn::Equals": [{"Ref": "TriggerState"}, "ENABLED"]},
             "Assertions": [{"Assert": {"Fn::Equals": [{"Ref": "VerifiedCodeSha256"}, {"Ref": "ExpectedCodeSha256"}]},
-                            "AssertDescription": "TriggerState=ENABLED requires VerifiedCodeSha256 == ExpectedCodeSha256"}]}}
+                            "AssertDescription": "TriggerState=ENABLED requires VerifiedCodeSha256 == ExpectedCodeSha256 "
+                                                 "(fail-safe against a wrong or missing hash; the evidence is the "
+                                                 "deploy_verify read-back gate, docs/b3-stage0c-infrastructure.md §9)"}]}}
     r = t["Resources"]
     n = r["Notification"]["Properties"]
     env = dict(n["Environment"]["Variables"])                 # RESEND_PARAM, floors, CITIES, AIRLINES
@@ -365,6 +370,12 @@ def monitoring(account):
                                                   "Sum", 1, f"{fn} {metric} >= 1 in 5 min")
     res["ParserAsyncEventsDroppedAlarm"] = _alarm(f"{PARSER}-async-events-dropped", "AWS/Lambda", "AsyncEventsDropped",
                                                   {"FunctionName": PARSER}, "Sum", 1, "parser events dropped (age/retries)")
+    for fn, label in ((PARSER, "Parser"), (WRAPPER, "Wrapper")):
+        # Lambda does not retry a failed destination delivery: without this alarm a lost failure
+        # record (permissions, size, missing queue) would be silent.
+        res[f"{label}DestinationDeliveryFailuresAlarm"] = _alarm(
+            f"{fn}-destination-delivery-failures", "AWS/Lambda", "DestinationDeliveryFailures", {"FunctionName": fn},
+            "Sum", 1, f"{fn}: an async failure record could not be delivered to its OnFailure queue")
     res["WrapperFanOutIncompleteAlarm"] = _alarm(f"{WRAPPER}-fan-out-incomplete", NAMESPACE, "WrapperFanOutIncomplete",
                                                  {}, "Sum", 1, "wrapper run did not confirm every work item")
     for q, label in ((DLQ, "NotificationDlq"), (PARSER_FAILURES, "ParserFailures"), (WRAPPER_FAILURES, "WrapperFailures")):
