@@ -269,8 +269,15 @@ class FanOutTests(unittest.TestCase):
             runner.run_wrapper(settings=fc.settings(), catalog=fc.CATALOG, reader=effects.ListReader(rows), now=fc.BEFORE,
                                invoker=inv, log=logs.append)
         self.assertGreater(len(sent), 2)                      # later items still invoked
-        self.assertIn("invoke_ambiguous=1", str(e.exception))
-        self.assertIn("lambda_timeout:1", str(e.exception))
+        record = fanout.parse_recovery_message(str(e.exception))   # B3 Stage 0-C recovery record
+        self.assertEqual(record["counters"]["invoke_ambiguous"], 1)
+        self.assertEqual(record["counters"]["reasons"], {"lambda_timeout": 1})
+        self.assertTrue(fanout.reconstruct(record)["exact"])
+        summary = [x for x in logs if x.startswith("fan-out incomplete:")]
+        self.assertEqual(len(summary), 1)
+        self.assertIn("invoke_ambiguous=1", summary[0])
+        self.assertIn("lambda_timeout:1", summary[0])
+        self.assertNotIn("fan-out incomplete", str(e.exception))   # metric filter counts the log line once
         for x in logs + [str(e.exception)]:
             self.assertNotIn("@", x)
 
