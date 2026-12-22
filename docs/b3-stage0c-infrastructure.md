@@ -135,9 +135,9 @@ deliver anything.
 | 1 Legacy suspension | update `flight-m1-email-on-target` with the M1 builder (TriggerState=DISABLED) | queue depth 0; no producer; mapping UUID recorded | mapping `Disabled`; no notification invocations |
 | 2 Foundation | create `flight-b3-foundation`; then (separately) IMPORT `flight-b3-fare-queue` per §10 | Stage 1 | IAM simulation per §2; `deploy_verify queue-import` passes before, `verify_queue_import_result` (IMPORT_COMPLETE + drift IN_SYNC) after |
 | 3 Data + monitoring | create `flight-b6-partner-link-state`; create `flight-b3-monitoring` (AlarmTopicArn) | topic exists and is subscribed | table TTL; alarms OK |
-| 4 Parser/wrapper package (dry run) | upload `flight-fare-check.zip` to `artifacts/flight-fare-check/<sha>.zip`; update fetch-prices (`FarecheckMode=dry_run`, schedule DISABLED) | artifact bucket; Stage 2 roles; account concurrency ≥ 106 | `deploy_verify functions --stage fetch-prices` (§9) passes; one approved dry run |
-| 5 Notification v2 + timing | (a) fare-queue target (change-set gate `fare-queue-target`); (b) email-on-target with `TriggerState=DISABLED`; (c) read-back gate `notification-pre-enable`; (d) enable-only update with the report's `enable_parameters` (change-set gate `enable-trigger`); (e) `notification-post-enable` | pepper parameter exists; DLQ exists (Stage 2) | every gate in §9 passes; timing invariant with live values |
-| 6 Blocked-pipeline check | parser `FarecheckMode=live`, `NotifyMessageVersion=2`; one manual wrapper run | Stage 5 | every message ends `blocked:`; zero Resend calls |
+| 4 Parser/wrapper package (dry run) | upload `flight-fare-check.zip` to `artifacts/flight-fare-check/<sha>.zip`; update fetch-prices (`FarecheckMode=dry_run`, schedule DISABLED) | artifact bucket; Stage 2 roles; account concurrency ≥ 106; an environment-read path (§9.1) | `deploy_verify functions --stage fetch-prices` (§9, §9.1) passes, schedule and trigger observed DISABLED; one approved dry run |
+| 5 Notification v2 + timing | (a) fare-queue target (change-set gate `fare-queue-target`); (b) email-on-target with `TriggerState=DISABLED`; (c) read-back gate `notification-pre-enable` | pepper parameter exists; DLQ exists (Stage 2); an environment-read path (§9.1) | every gate in §9 and §9.1 passes; trigger and schedule still DISABLED at the end of the stage; timing invariant with live values |
+| 6 Trigger + blocked-pipeline check (**defined, not active**) | (d) enable-only update with the pre-enable report's `enable_parameters` (change-set gate `enable-trigger`); (e) `notification-post-enable`; parser `FarecheckMode=live`, `NotifyMessageVersion=2`; one manual wrapper run | a reviewed change activating Stage 6 (`FUTURE_RUNTIME_REQUIREMENTS`) | every message ends `blocked:`; zero Resend calls |
 | 7 Schedule | `ScheduleState=ENABLED` | Stage 6 | 24–48 h of runs; alarms quiet |
 | 8 Partner API canary | **needs a reviewed template change** (AffiliateLinkMode allows only `disabled`) | external items; canary config | test-inbox only |
 
@@ -202,7 +202,9 @@ offline; it never calls AWS and only reads JSON files of read-only CLI output):
    live `CodeSha256` equals the **rebuilt** hash, handler/role/runtime/timeout/memory match, no
    layers, `State Active`, `LastUpdateStatus Successful`, `$LATEST`, stack `*_COMPLETE` with the
    reviewed `ArtifactGitSha`, trigger still DISABLED, and the mapping is the same UUID and queue.
-4. **Enable only from the report.** A passing report is the only source of `enable_parameters`
+4. **Enable only from the report (Stage 6, defined but not active).** Until a reviewed change
+   activates Stage 6, the pre-enable report carries no `enable_parameters` and the `enable-trigger`
+   change-set gate refuses. Once active, a passing report is the only source of `enable_parameters`
    (`TriggerState=ENABLED`, `VerifiedCodeSha256=<observed>`, unchanged `ArtifactGitSha` and
    `ExpectedCodeSha256`). Create the change set, then `deploy_verify.py change-set --kind
    enable-trigger`: exactly one Modify of `FareQueueTrigger`, property `Enabled` only, no
@@ -214,6 +216,76 @@ Parser/wrapper (Stage 4) use the same read-back with `--stage fetch-prices` (bot
 package, `FarecheckMode=dry_run`, `ScheduleState=DISABLED`). A wrong or missing hash at any step
 stops the stage; nothing is enabled. A separate deployment-verifier service was not needed; if one
 is wanted later it would run exactly these checks with a read-only role.
+
+### 9.1 Runtime configuration attestation
+
+**Why.** `CodeSha256` proves which code runs, not how it is configured: a function running the
+reviewed code with `AFFILIATE_LINK_MODE=partner_api`, `DELIVERY_SCOPE=canary`,
+`FARECHECK_MODE=live` or a short `CLAIM_SECONDS` would pass the code check. The code itself still
+refuses unsafe delivery (handler locks, canary gate), but the gate must not *assume* the
+environment the templates declare: drift, a console edit or a wrong parameter would go unseen.
+
+**Evidence source.** Only the Lambda API: `aws/scripts/collect_runtime_attestation.py` (read-only;
+run by the independent reviewer from the reviewed commit) calls `sts:GetCallerIdentity` and
+`lambda:GetFunctionConfiguration` in one process and hands the response straight to
+`deploy_verify.build_attestation`. The raw response is never printed, logged or written.
+
+**Redaction (allowlist).** The attestation keeps the key *names*; *values* only for keys the B3
+templates define (`public_keys()`); `TP_MARKER`, `TP_TRS`, `CANARY_RECIPIENT_SHA256` and every
+unknown key are presence-only. The recipient digest is compared inside the collector against an
+approved digest file (VERIFIED / MISMATCH / UNSET / UNVERIFIED) and never output. An unreadable
+environment keeps only Lambda's error code, not its message. Credentials, tokens and the pepper
+are not in the environment at all (SSM parameter names only).
+
+**Binding.** Each attestation records the function ARN (account and Region), caller account and
+ARN, `CodeSha256`, `RevisionId`, `LastModified`, the AWS `RequestId`, the read time, the stage, the
+reviewed Git SHA and a SHA-256 over its own content. The gate fails closed unless:
+the attestation is collector output with a request id and an intact digest; the ARN is exactly the
+function in this account and `ap-southeast-2`; the caller is in this account; stage and commit
+match; `CodeSha256` equals the rebuilt package and, with `RevisionId` and `LastModified`, the
+separate configuration read-back (same revision); the read is at most 30 min old, not in the future
+(2 min skew) and not before the last modification; and **every** contract setting is VERIFIED.
+
+**Contract.** Per stage and function, the template's environment rendered with the stage's
+parameter values, cross-checked against a hard-coded safety layer (`SAFETY`), so a template
+regression cannot relax it. Only the settings a function reads are required; any key the stage
+does not define is a MISMATCH.
+
+| Stage | Function | Delivery-safety settings (all must be VERIFIED; plus every other key the template defines) |
+|---|---|---|
+| 4 `fetch-prices` | parser | `AFFILIATE_LINK_MODE=disabled`, `DELIVERY_SCOPE=disabled`, `FARECHECK_MODE=dry_run`, `NOTIFY_MESSAGE_VERSION=1`, canary keys empty, `TP_MARKER`/`TP_TRS` absent |
+| 4 | wrapper | `FARECHECK_MODE=dry_run` (no affiliate/delivery keys: it reads none) |
+| 5 `notification-pre-enable` | notification | `AFFILIATE_LINK_MODE=disabled`, `DELIVERY_SCOPE=disabled`, `EMAIL_TEMPLATE=reference`, `CLAIM_SECONDS=180`, `QUEUE_VISIBILITY_SECONDS=360`, `LAMBDA_TIMEOUT_SECONDS=60`, `LEGACY_HISTORY_READ=1`, `LEGACY_DUAL_WRITE=1`, `RECHECK_SUBSCRIPTION=1`, `MAX_MESSAGE_AGE_HOURS=20`, canary keys empty |
+
+Both active stages also require read-backs showing the schedule rule `flight-price-check` DISABLED
+and the SQS mapping (recorded UUID) Disabled; Stage 5 also requires the fare queue at visibility
+360 s with redrive to the DLQ after 5 receives, equal to the attested `QUEUE_VISIBILITY_SECONDS`,
+and the timing invariant evaluated with the live timeout, claim and visibility. General delivery
+stays unavailable: no stage contract and no template allows `DELIVERY_SCOPE=general`.
+
+**Stage 6 and later: defined, not active** (`FUTURE_RUNTIME_REQUIREMENTS`; the verifier refuses
+them): Stage 6 adds the trigger enable and `FARECHECK_MODE=live`, `NOTIFY_MESSAGE_VERSION=2` with
+affiliate and delivery still disabled; Stage 7 only `ScheduleState=ENABLED`; Stage 8 needs a reviewed
+template change for `partner_api`, `DELIVERY_SCOPE=canary` with the approved route, month and
+recipient digest on parser and notification, and marker/TRS presence-only.
+
+**What it can and cannot prove.** The values come from the Lambda API, not from a person, and
+anything not in the collector's format is rejected. But the files are produced on the reviewer's
+machine: the digest detects corruption and casual edits, it is **not a signature**, and a reviewer
+who fabricated every file could pass the gate. The trust anchors are the reviewer's independence
+from the deployer and CloudTrail: the `RequestId`, caller and time can be matched to the
+`GetFunctionConfiguration` management event (the Lambda API documents environment variables as
+omitted from CloudTrail logs, so CloudTrail never shows the values). This is evidence, not proof.
+
+**Permissions: currently fails closed.** The B3-A audit identity is explicitly denied
+`kms:Decrypt`, so `GetFunctionConfiguration` returns `Environment.Error` and the attestation says
+`UNREADABLE`: every runtime setting is UNVERIFIED and Stages 4 and 5 cannot pass. No KMS permission
+is added here. Before Stage 4 the owner must choose one read path (separately approved):
+(a) the owner runs the collector with their own administrator credentials (no IAM change; the
+collector never outputs values), or (b) a narrowly scoped read grant for the reviewer:
+`kms:Decrypt` only on the key that encrypts these functions' environments, only via
+`lambda.ap-southeast-2.amazonaws.com`, only for the encryption context of these three function
+names, which also requires changing the guardrail's explicit deny. Neither is implemented.
 
 ## 10. Fare-queue import safety
 
@@ -281,3 +353,6 @@ ownership. Roll back later stages before deleting the foundation stack.
     rejected as a configuration error, the rest not attempted) must leave an exact record in
     `flight-wrapper-failures`. (Throttling the parser is not a test: an asynchronous invoke is
     accepted with 202 even when the function is throttled.)
+12. **Runtime-setting read path (PENDING, §9.1):** the audit identity cannot read Lambda
+    environments (explicit `kms:Decrypt` deny), so the runtime gate fails closed until the owner
+    approves read path (a) or (b).

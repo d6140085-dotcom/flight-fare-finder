@@ -12,13 +12,16 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 AWS = HERE.parent
 for p in (AWS / "stacks", AWS / "scripts", AWS / "lambdas" / "flight-fare-check", HERE):
     sys.path.insert(0, str(p))
 import build_b3_stage0c as b3  # noqa: E402
+import collect_runtime_attestation as cra  # noqa: E402
 import deploy_verify as dv  # noqa: E402
 from farecheck import fanout  # noqa: E402
 
@@ -199,11 +202,51 @@ def manifest():
 MANIFEST = manifest()
 
 
+NOW = datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)
+LAST_MODIFIED = "2026-12-22T01:50:00.000+0000"
+REVISION = "00000000-aaaa-bbbb-cccc-000000000001"
+
+
 def fn_config(name, code_sha):
     spec = dv.function_spec(ACCT)[name]
     return {"FunctionName": name, "FunctionArn": f"arn:aws:lambda:ap-southeast-2:{ACCT}:function:{name}",
             "Runtime": "python3.12", "PackageType": "Zip", "State": "Active", "LastUpdateStatus": "Successful",
-            "Version": "$LATEST", "CodeSha256": code_sha, "Architectures": ["x86_64"], **spec}
+            "Version": "$LATEST", "CodeSha256": code_sha, "Architectures": ["x86_64"], "RevisionId": REVISION,
+            "LastModified": LAST_MODIFIED, **spec}
+
+
+def live_env(stage, fn):
+    """The environment a correct deployment has (the template rendered with the stage's values)."""
+    return {k: ("" if v is dv.EMPTY else v) for k, v in dv.runtime_contract(stage, ACCT)[fn].items()
+            if not (v is dv.EMPTY and k in ("TP_MARKER", "TP_TRS"))}
+
+
+class FakeLambda:
+    def __init__(self, config, environment):
+        self.config, self.environment, self.calls = config, environment, []
+
+    def get_function_configuration(self, **kw):
+        self.calls.append(kw)
+        return dict(copy.deepcopy(self.config), Environment=copy.deepcopy(self.environment),
+                    ResponseMetadata={"RequestId": "11111111-0000-0000-0000-000000000001", "HTTPStatusCode": 200})
+
+
+class FakeSts:
+    def __init__(self, account=ACCT):
+        self.account = account
+
+    def get_caller_identity(self):
+        return {"Account": self.account, "Arn": f"arn:aws:iam::{self.account}:user/synthetic-reviewer"}
+
+
+def attest(stage, fn, code_sha, env=None, environment=None, read_at=NOW - timedelta(seconds=60), account=ACCT,
+           config=None, digest=None):
+    environment = environment if environment is not None else {"Variables": env if env is not None else live_env(stage, fn)}
+    lam = FakeLambda(config or fn_config(fn, code_sha), environment)
+    att = cra.collect(lambda_client=lam, sts_client=FakeSts(account), function=fn, stage=stage, reviewed_git_sha=SHA,
+                      expected_canary_digest=digest, clock=lambda: read_at)
+    assert lam.calls == [{"FunctionName": fn}]
+    return att
 
 
 def stack(**params):
@@ -216,18 +259,51 @@ def mapping(state, uuid="11111111-2222-3333-4444-555555555555"):
             "FunctionArn": f"arn:aws:lambda:ap-southeast-2:{ACCT}:function:flight-fare-notification", "BatchSize": 5}
 
 
+def rule(state="DISABLED"):
+    return {"Name": "flight-price-check", "State": state,
+            "Arn": f"arn:aws:events:ap-southeast-2:{ACCT}:rule/flight-price-check"}
+
+
+def queue(visibility="360", max_receive=5):
+    return {"Attributes": {"QueueArn": f"arn:aws:sqs:ap-southeast-2:{ACCT}:flight-fare-queue",
+                           "VisibilityTimeout": visibility,
+                           "RedrivePolicy": json.dumps({"deadLetterTargetArn":
+                                                        f"arn:aws:sqs:ap-southeast-2:{ACCT}:flight-fare-queue-dlq",
+                                                        "maxReceiveCount": max_receive})}}
+
+
 UUID = "11111111-2222-3333-4444-555555555555"
 FC = MANIFEST["artifacts"]["fare-check"]["code_sha256"]
 NC = MANIFEST["artifacts"]["notification"]["code_sha256"]
+N = "flight-fare-notification"
+NSTACK = dict(ArtifactGitSha=SHA, ExpectedCodeSha256=NC, TriggerState="DISABLED", VerifiedCodeSha256="",
+              AffiliateLinkMode="disabled", DeliveryScope="disabled")
+FSTACK = dict(ArtifactGitSha=SHA, ExpectedCodeSha256=FC, FarecheckMode="dry_run", ScheduleState="DISABLED",
+              AffiliateLinkMode="disabled", DeliveryScope="disabled", NotifyMessageVersion="1")
 
 
 def pre_enable(**over):
     kw = dict(stage="notification-pre-enable", manifest=MANIFEST, reviewed_git_sha=SHA, account=ACCT,
-              functions={"flight-fare-notification": fn_config("flight-fare-notification", NC)},
-              stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=NC, TriggerState="DISABLED", VerifiedCodeSha256=""),
-              mapping=mapping("Disabled"), mapping_uuid=UUID)
+              functions={N: fn_config(N, NC)}, stack=stack(**NSTACK),
+              attestations={N: attest("notification-pre-enable", N, NC)},
+              mapping=mapping("Disabled"), mapping_uuid=UUID, rule=rule(), queue=queue(), now=NOW)
     kw.update(over)
     return dv.verify_functions(**kw)
+
+
+def fetch_prices(**over):
+    kw = dict(stage="fetch-prices", manifest=MANIFEST, reviewed_git_sha=SHA, account=ACCT,
+              functions={"flight-parser": fn_config("flight-parser", FC),
+                         "flight-parser-wrapper": fn_config("flight-parser-wrapper", FC)},
+              attestations={"flight-parser": attest("fetch-prices", "flight-parser", FC),
+                            "flight-parser-wrapper": attest("fetch-prices", "flight-parser-wrapper", FC)},
+              stack=stack(**FSTACK), mapping=mapping("Disabled"), mapping_uuid=UUID, rule=rule(), now=NOW)
+    kw.update(over)
+    return dv.verify_functions(**kw)
+
+
+def stage6_active():
+    return mock.patch.dict(dv.STAGES["notification-post-enable"], {"active": True})
 
 
 class ArtifactProvenanceTests(unittest.TestCase):
@@ -245,28 +321,31 @@ class ArtifactProvenanceTests(unittest.TestCase):
     def test_pre_enable_passes_and_yields_observed_hash_only(self):
         rep = pre_enable()
         self.assertTrue(rep["ok"], rep["failures"])
+        self.assertNotIn("enable_parameters", rep)                      # Stage 6 is not active
+        with stage6_active():
+            rep = pre_enable()
         self.assertEqual(rep["enable_parameters"], {"TriggerState": "ENABLED", "VerifiedCodeSha256": NC,
                                                     "ArtifactGitSha": SHA, "ExpectedCodeSha256": NC})
 
     def test_every_mismatch_fails_closed(self):
         wrong = "B" * 43 + "="
         cases = {
-            "wrong live code": dict(functions={"flight-fare-notification": fn_config("flight-fare-notification", wrong)}),
-            "missing live code": dict(functions={"flight-fare-notification": {
-                k: v for k, v in fn_config("flight-fare-notification", NC).items() if k != "CodeSha256"}}),
+            "wrong live code": dict(functions={N: fn_config(N, wrong)}, attestations={N: attest(
+                "notification-pre-enable", N, wrong)}),
+            "missing live code": dict(functions={N: {k: v for k, v in fn_config(N, NC).items() if k != "CodeSha256"}}),
             "no read-back": dict(functions={}),
             "manifest of another commit": dict(reviewed_git_sha=OTHER_SHA),
-            "typed expected hash differs": dict(stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=wrong,
-                                                            TriggerState="DISABLED")),
-            "stack from another commit": dict(stack=stack(ArtifactGitSha=OTHER_SHA, ExpectedCodeSha256=NC,
-                                                          TriggerState="DISABLED")),
-            "trigger already enabled": dict(stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=NC, TriggerState="ENABLED")),
+            "typed expected hash differs": dict(stack=stack(**dict(NSTACK, ExpectedCodeSha256=wrong))),
+            "stack from another commit": dict(stack=stack(**dict(NSTACK, ArtifactGitSha=OTHER_SHA))),
+            "trigger already enabled": dict(stack=stack(**dict(NSTACK, TriggerState="ENABLED"))),
+            "stack delivery scope": dict(stack=stack(**dict(NSTACK, DeliveryScope="canary"))),
+            "schedule enabled": dict(rule=rule("ENABLED")),
+            "no schedule read-back": dict(rule=None),
             "mapping enabled": dict(mapping=mapping("Enabled")),
             "mapping replaced": dict(mapping=mapping("Disabled", uuid="99999999-2222-3333-4444-555555555555")),
             "mapping missing": dict(mapping=None),
             "no recorded uuid": dict(mapping_uuid=None),
-            "rolled back stack": dict(stack=dict(stack(ArtifactGitSha=SHA, ExpectedCodeSha256=NC, TriggerState="DISABLED"),
-                                                 StackStatus="UPDATE_ROLLBACK_COMPLETE")),
+            "rolled back stack": dict(stack=dict(stack(**NSTACK), StackStatus="UPDATE_ROLLBACK_COMPLETE")),
             "no manifest": dict(manifest=None),
         }
         for name, over in cases.items():
@@ -280,31 +359,31 @@ class ArtifactProvenanceTests(unittest.TestCase):
                              ("LastUpdateStatus", "InProgress"), ("State", "Pending"), ("Version", "3"),
                              ("Layers", [{"Arn": "x"}]), ("Environment", {"Variables": {}}), ("Timeout", 30)):
             with self.subTest(field):
-                cfg = dict(fn_config("flight-fare-notification", NC), **{field: value})
-                self.assertFalse(pre_enable(functions={"flight-fare-notification": cfg})["ok"])
+                cfg = dict(fn_config(N, NC), **{field: value})
+                self.assertFalse(pre_enable(functions={N: cfg})["ok"])
 
     def test_fetch_prices_stage(self):
-        kw = dict(stage="fetch-prices", manifest=MANIFEST, reviewed_git_sha=SHA, account=ACCT,
-                  functions={"flight-parser": fn_config("flight-parser", FC),
-                             "flight-parser-wrapper": fn_config("flight-parser-wrapper", FC)},
-                  stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=FC, FarecheckMode="dry_run", ScheduleState="DISABLED"))
-        self.assertTrue(dv.verify_functions(**kw)["ok"])
-        self.assertNotIn("enable_parameters", dv.verify_functions(**kw))
-        live = dict(kw, stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=FC, FarecheckMode="live", ScheduleState="DISABLED"))
-        self.assertFalse(dv.verify_functions(**live)["ok"])
-        sched = dict(kw, stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=FC, FarecheckMode="dry_run", ScheduleState="ENABLED"))
-        self.assertFalse(dv.verify_functions(**sched)["ok"])
-        split = dict(kw, functions={"flight-parser": fn_config("flight-parser", FC),
-                                    "flight-parser-wrapper": fn_config("flight-parser-wrapper", NC)})
-        self.assertFalse(dv.verify_functions(**split)["ok"])
+        rep = fetch_prices()
+        self.assertTrue(rep["ok"], rep["failures"])
+        self.assertNotIn("enable_parameters", rep)
+        self.assertFalse(fetch_prices(stack=stack(**dict(FSTACK, FarecheckMode="live")))["ok"])
+        self.assertFalse(fetch_prices(stack=stack(**dict(FSTACK, ScheduleState="ENABLED")))["ok"])
+        self.assertFalse(fetch_prices(rule=rule("ENABLED"))["ok"])
+        self.assertFalse(fetch_prices(mapping=mapping("Enabled"))["ok"])        # trigger must stay disabled
+        split = {"flight-parser": fn_config("flight-parser", FC), "flight-parser-wrapper": fn_config("flight-parser-wrapper", NC)}
+        self.assertFalse(fetch_prices(functions=split)["ok"])
 
-    def test_post_enable(self):
+    def test_post_enable_is_defined_but_not_active(self):
         kw = dict(stage="notification-post-enable", manifest=MANIFEST, reviewed_git_sha=SHA, account=ACCT,
-                  functions={"flight-fare-notification": fn_config("flight-fare-notification", NC)},
-                  stack=stack(ArtifactGitSha=SHA, ExpectedCodeSha256=NC, TriggerState="ENABLED", VerifiedCodeSha256=NC),
-                  mapping=mapping("Enabled"), mapping_uuid=UUID)
-        self.assertTrue(dv.verify_functions(**kw)["ok"])
-        self.assertFalse(dv.verify_functions(**dict(kw, mapping=mapping("Enabling")))["ok"])
+                  functions={N: fn_config(N, NC)}, stack=stack(**dict(NSTACK, TriggerState="ENABLED", VerifiedCodeSha256=NC)),
+                  attestations={N: attest("notification-post-enable", N, NC)},
+                  mapping=mapping("Enabled"), mapping_uuid=UUID, rule=rule(), queue=queue(), now=NOW)
+        rep = dv.verify_functions(**kw)
+        self.assertFalse(rep["ok"])
+        self.assertIn("not active", rep["failures"][0])
+        with stage6_active():                                           # the logic is ready for Stage 6
+            self.assertTrue(dv.verify_functions(**kw)["ok"])
+            self.assertFalse(dv.verify_functions(**dict(kw, mapping=mapping("Enabling")))["ok"])
 
     def test_module_makes_no_aws_calls(self):
         src = (AWS / "scripts" / "deploy_verify.py").read_text(encoding="utf-8")
@@ -325,13 +404,23 @@ def rc(logical, rtype, props, replacement="False", action="Modify"):
 
 class ChangeSetGateTests(unittest.TestCase):
     def setUp(self):
+        self.active = stage6_active()
+        self.active.start()
+        self.addCleanup(self.active.stop)
         self.report = pre_enable()
         self.params = self.report["enable_parameters"]
         self.trigger = rc("FareQueueTrigger", "AWS::Lambda::EventSourceMapping", ["Enabled"])
 
-    def test_enable_only_passes(self):
+    def test_enable_only_passes_once_stage6_is_active(self):
         rep = dv.verify_change_set("enable-trigger", change_set([self.trigger], params=self.params), self.report)
         self.assertTrue(rep["ok"], rep["failures"])
+
+    def test_enable_refused_while_stage6_inactive(self):
+        self.active.stop()
+        self.addCleanup(self.active.start)
+        rep = dv.verify_change_set("enable-trigger", change_set([self.trigger], params=self.params), self.report)
+        self.assertFalse(rep["ok"])
+        self.assertIn("Stage 6", " ".join(rep["failures"]))
 
     def test_enable_refused(self):
         code = rc("Notification", "AWS::Lambda::Function", ["Code"])
