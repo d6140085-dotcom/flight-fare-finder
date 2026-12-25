@@ -83,6 +83,7 @@ PARSER_CFG = {"timeout": 120, "memory": 256, "reserved": 5, "retries": 2, "max_a
 WRAPPER_CFG = {"timeout": 300, "memory": 256, "reserved": 1, "retries": 0, "max_age": 1500}
 GIT_SHA_RE = r"^[0-9a-f]{40}$"
 CODE_SHA_RE = r"^[A-Za-z0-9+/]{43}=$"
+S3_VERSION_ID_RE = r"^[A-Za-z0-9._-]{1,1024}$"          # Stage 4Q-4C: S3 object VersionId (non-empty)
 
 
 def _acct(account):
@@ -255,6 +256,12 @@ def _code(account, which):
     return {"S3Bucket": ARTIFACT_BUCKET.format(account=account), "S3Key": {"Fn::Sub": ARTIFACT_KEYS[which]}}
 
 
+def _pinned_code(account, which):
+    """Stage 4Q-4C: _code() plus the S3 object version, so CloudFormation deploys exactly the verified object.
+    Only fetch_prices_target() uses it; the notification template keeps _code() unchanged."""
+    return {**_code(account, which), "S3ObjectVersion": {"Ref": "ArtifactS3VersionId"}}
+
+
 def _invoke_config(fn_logical, cfg, destination_arn):
     return {"Type": "AWS::Lambda::EventInvokeConfig", "Properties": {
         "FunctionName": {"Ref": fn_logical}, "Qualifier": "$LATEST",
@@ -271,14 +278,22 @@ def fetch_prices_target(account):
     t["Parameters"]["FarecheckMode"] = {"Type": "String", "Default": "dry_run", "AllowedValues": ["dry_run", "live"]}
     t["Parameters"]["NotifyMessageVersion"] = {"Type": "String", "Default": "1", "AllowedValues": ["1", "2"],
                                                "Description": "2 only after notification v2 is deployed (Stage 5)"}
+    # Stage 4Q-4C: no Default, so the deployer must supply it; the pattern rejects the empty string
+    t["Parameters"]["ArtifactS3VersionId"] = {
+        "Type": "String", "MinLength": 1, "MaxLength": 1024, "AllowedPattern": S3_VERSION_ID_RE,
+        "Description": "REQUIRED: S3 VersionId of artifacts/flight-fare-check/<ArtifactGitSha>.zip (head-object "
+                       "VersionId; not the Lambda CodeSha256). Pins Parser and Wrapper to that exact object"}
     t["Rules"] = {"CanaryNeedsCompleteConfig": _canary_rule([{
         "Assert": {"Fn::Equals": [{"Ref": "NotifyMessageVersion"}, "2"]},
-        "AssertDescription": "DeliveryScope=canary requires NotifyMessageVersion=2"}])}
+        "AssertDescription": "DeliveryScope=canary requires NotifyMessageVersion=2"}]),
+        "ArtifactVersionPinned": {"Assertions": [{
+            "Assert": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ArtifactS3VersionId"}, "null"]}]},
+            "AssertDescription": "ArtifactS3VersionId must be a real version ('null' means an unversioned object)"}]}}
     r = t["Resources"]
     p = r["Parser"]["Properties"]
     p.update({"Handler": "parser.handler", "Role": role_arn(a, PARSER), "Timeout": PARSER_CFG["timeout"],
               "MemorySize": PARSER_CFG["memory"], "ReservedConcurrentExecutions": PARSER_CFG["reserved"],
-              "Code": _code(a, "fare-check")})
+              "Code": _pinned_code(a, "fare-check")})
     p["Environment"] = {"Variables": {
         "FARE_QUEUE_URL": f"https://sqs.{REGION}.amazonaws.com/{a}/{FARE_QUEUE}", "TP_PARAM": SSM_TP,
         "FARECHECK_MODE": {"Ref": "FarecheckMode"}, "FARE_API": "v1", "SCHEDULE_PERIOD_MINUTES": "30",
@@ -286,7 +301,7 @@ def fetch_prices_target(account):
     w = r["Wrapper"]["Properties"]
     w.update({"Handler": "wrapper.handler", "Role": role_arn(a, WRAPPER), "Timeout": WRAPPER_CFG["timeout"],
               "MemorySize": WRAPPER_CFG["memory"], "ReservedConcurrentExecutions": WRAPPER_CFG["reserved"],
-              "Code": _code(a, "fare-check")})
+              "Code": _pinned_code(a, "fare-check")})
     w["Environment"] = {"Variables": {
         "FARECHECK_MODE": {"Ref": "FarecheckMode"}, "PARSER_FUNCTION": PARSER, "TP_PARAM": SSM_TP, "FARE_API": "v1",
         "MAX_WORK_ITEMS": "500", "DRY_RUN_MAX_ITEMS": "50", "SCHEDULE_PERIOD_MINUTES": "30"}}

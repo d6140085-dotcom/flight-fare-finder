@@ -186,7 +186,8 @@ class FetchPricesTests(unittest.TestCase):
             self.assertEqual((p["Handler"], p["Role"].split("/")[-1], p["Timeout"], p["ReservedConcurrentExecutions"]),
                              (handler, role, cfg["timeout"], cfg["reserved"]))
             self.assertEqual(p["Code"], {"S3Bucket": f"flight-artifacts-{ACCT}",
-                                         "S3Key": {"Fn::Sub": "artifacts/flight-fare-check/${ArtifactGitSha}.zip"}})
+                                         "S3Key": {"Fn::Sub": "artifacts/flight-fare-check/${ArtifactGitSha}.zip"},
+                                         "S3ObjectVersion": {"Ref": "ArtifactS3VersionId"}})   # Stage 4Q-4C
             self.assertNotIn("flight-lambda-role", json.dumps(p))
         self.assertEqual((self.r["Parser"]["Properties"]["Timeout"], self.r["Wrapper"]["Properties"]["Timeout"]), (120, 300))
 

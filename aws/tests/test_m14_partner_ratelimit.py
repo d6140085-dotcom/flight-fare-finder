@@ -535,13 +535,15 @@ class InfrastructureTests(unittest.TestCase):
         rate, cache = mod.parser_statements("123456789012")             # synthetic account id
         self.assertEqual((cache["Action"], cache["Condition"]),
                          (["dynamodb:GetItem", "dynamodb:PutItem"],
-                          {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]}}))
+                          {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]},
+                           "Null": {"dynamodb:LeadingKeys": "false"}}))     # Stage 4Q-4C
         self.assertEqual(cache["Resource"], rate["Resource"])
         st = mod.parser_statement("123456789012")
         self.assertEqual(st, rate)
         self.assertEqual(st["Action"], ["dynamodb:UpdateItem"])
         self.assertEqual(st["Resource"], "arn:aws:dynamodb:ap-southeast-2:123456789012:table/partner_link_state")
-        self.assertEqual(st["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]}})
+        self.assertEqual(st["Condition"], {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]},
+                                           "Null": {"dynamodb:LeadingKeys": "false"}})   # Stage 4Q-4C
         for bad in ("", "12345", "abc", None):
             with self.assertRaises(ValueError):
                 mod.parser_statement(bad)
