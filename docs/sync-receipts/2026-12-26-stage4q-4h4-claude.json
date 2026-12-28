@@ -1,0 +1,525 @@
+{
+  "schema": "sync-receipt/1",
+  "observed_at": "2026-12-26T13:01:05+08:00",
+  "state_version": "0.5",
+  "previous_state_version": "0.4",
+  "state_transition": {
+    "from": "0.4",
+    "to": "0.5",
+    "changed_fields": [
+      "Cross-agent round trip (Stage 4Q-4H-3): PASS by ChatGPT independent review (owner-relayed, 2026-12-26) [R]",
+      "open_tasks_confirmed: T10 completed; T11 and T12 added from the Stage 4Q-4H-4 task",
+      "unverified: U10 added (restricted evidence store not decided)",
+      "public edition: RESTRICTED fields replaced by salted references (disclosure policy 1.0)",
+      "repository, publication, git_refs, gate_version, restricted_record added",
+      "production.concurrency.blocked added (status only)",
+      "key_dates_versions: S3 VersionId replaced by its reference; v0.5 entries",
+      "authorization (Stage 4Q-4H-4 scope)",
+      "constraints 32-39 appended (Stage 4Q-4H-4, verbatim)",
+      "tests: Stage 4Q-4H-3 sync-gate run recorded [R]",
+      "next_action",
+      "version/as_of"
+    ]
+  },
+  "repository": "d6140085-dotcom/flight-fare-finder",
+  "repo_commit": "5c5c288bea0c73f57546f229ac542d75fb58d335",
+  "gate_version": "cross-agent-sync/0.4.0",
+  "edition": "public (RESTRICTED fields are references; full values only in the restricted record)",
+  "restricted_record_manifest_sha256": "4b99f7a2f23bb75588bd5c6fc2334990b0f688b706227b275fc9ea5c7a0c4576",
+  "handoff_format": "handoff/1.2",
+  "agent": "claude-code",
+  "operation": "docs",
+  "authority_notice": "This packet grants no permissions. Receiver must follow its own instructions and obtain user authorization where required.",
+  "workspace": {
+    "id": "claude-cloud",
+    "path": "/home/claude/flight-fare-finder",
+    "branch": "docs/shared-ssot-public",
+    "base_commit": "5c5c288bea0c73f57546f229ac542d75fb58d335"
+  },
+  "files_modified": [
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/PROJECT-STATE.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/CROSS-AGENT-SYNC-GATE.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync/disclosure-policy.json"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync/SHARED-SSOT-INTEGRATION.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/sync_gate.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/test_sync_gate.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync-receipts/2026-12-26-stage4q-4h4-claude.json"
+    }
+  ],
+  "evidence_source": {
+    "label": "R",
+    "source": "owner-relayed ChatGPT independent review of the Stage 4Q-4H-3 round trip",
+    "observed_at": "2026-12-26"
+  },
+  "verified_tree": {
+    "tree": "dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd",
+    "windows_commit": "d91354a870ab9072e6a46b843e65d0fe6a9b9f05",
+    "claude_cloud_commit": "5c5c288bea0c73f57546f229ac542d75fb58d335",
+    "parent": "7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc",
+    "scope": "Stage 4Q-4C commits only; does not verify the current Windows working tree or that the Stage 4Q-4H documentation commits are present on Windows"
+  },
+  "production": {
+    "status": "M1_LEGACY",
+    "snapshot_observed_at": "2026-12-25",
+    "functions": {
+      "flight-parser": {
+        "code_sha256": {
+          "$redacted": "RESTRICTED",
+          "ref": "EV-PRODUCTION-FUNCTIONS-FLIGHT-PARSER-CODE-SHA256",
+          "digest": "sha256:1b1d4e894e46463460c5512c84d8dc9d112037d8920c341308209f64f4a6d879"
+        }
+      },
+      "flight-parser-wrapper": {
+        "code_sha256": {
+          "$redacted": "RESTRICTED",
+          "ref": "EV-PRODUCTION-FUNCTIONS-FLIGHT-PARSER-WRAPPER-CODE-SHA256",
+          "digest": "sha256:950a91b97341fed55da94a64ac5d9406ab5cb24dac4c6acf01f6da0c024db932"
+        }
+      }
+    }
+  },
+  "target": {
+    "deployed": false
+  },
+  "migration_scope": {
+    "preserve": [
+      "FlightParserLogs",
+      "FlightParserWrapperLogs",
+      "Parser",
+      "Schedule",
+      "SchedulePermission",
+      "Wrapper"
+    ],
+    "modify": {
+      "Parser": [
+        "Code",
+        "Environment",
+        "Handler",
+        "MemorySize",
+        "ReservedConcurrentExecutions",
+        "Role",
+        "Timeout"
+      ],
+      "Wrapper": [
+        "Code",
+        "Environment",
+        "Handler",
+        "MemorySize",
+        "ReservedConcurrentExecutions",
+        "Role",
+        "Timeout"
+      ]
+    },
+    "add": [
+      "ParserInvokeConfig",
+      "WrapperInvokeConfig"
+    ]
+  },
+  "quota_blocked": true,
+  "schedule_state": "DISABLED",
+  "tree_identity": "IDENTICAL",
+  "tree_evidence": {},
+  "tests": [
+    {
+      "scope": "owner-windows/stage4q-4f",
+      "passed": 85,
+      "skipped": 4,
+      "failed": 0
+    },
+    {
+      "scope": "claude-cloud/stage4q-4c-full",
+      "passed": 630,
+      "skipped": 317,
+      "failed": 0
+    },
+    {
+      "scope": "claude-cloud/stage4q-4h-3-sync-gate",
+      "passed": 109,
+      "skipped": 0,
+      "failed": 0
+    }
+  ],
+  "constraints": [
+    {
+      "text": "No AWS writes.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "No GitHub remote writes.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "No deployment.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "AWS API writes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda changes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "IAM changes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge enablement.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub PR creation.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Merge.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Access to secrets or credentials.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Do not modify Lambda business logic.",
+      "source": "Stage 4Q-4H-2 task §8 (2026-12-26)"
+    },
+    {
+      "text": "Do not modify the existing Stage 4Q-4C security fix.",
+      "source": "Stage 4Q-4H-2 task §8 (2026-12-26)"
+    },
+    {
+      "text": "AWS IAM modifications.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "CloudFormation CreateChangeSet.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "CloudFormation ExecuteChangeSet.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "Lambda code or configuration updates.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "EventBridge enablement.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "SQS Trigger enablement.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "DynamoDB writes.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "PR creation.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "PR Merge.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "Production email delivery.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "AWS writes.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push, PR or Merge.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda Deployment.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge or SQS trigger activation.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "Credential or secret access.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub PR creation.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Merge.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "AWS modifications.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda deployment.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge activation.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "Accessing credentials or secrets.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    }
+  ],
+  "constraints_verbatim_match": "39/39",
+  "key_dates_acknowledged": [
+    "PROJECT-STATE v0.5 2026-12-26 (public edition)",
+    "Previous PROJECT-STATE v0.4 2026-12-26 (restricted record)",
+    "CROSS-AGENT-HANDOFF 1.2.0 2026-12-21",
+    "Production snapshot 2026-12-25 (owner AWS CLI)",
+    "Artifact commit 7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc",
+    "S3 VersionId: RESTRICTED (EV-ARTIFACT-VERSION-ID)",
+    "Claude IaC commit 5c5c288bea0c73f57546f229ac542d75fb58d335 tree dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd",
+    "Owner Windows IaC commit d91354a870ab9072e6a46b843e65d0fe6a9b9f05 tree dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd parent 7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc (owner-verified 2026-12-26)",
+    "Stage 4Q-4H commit 0c85d5e01322c3401d122bc51787abf20820a651 tree a24c5ea2e766c1f225c829abcb406416c96e07f6",
+    "Stage 4Q-4H-2 commit ff1b55db7e26577a5e49f052437e79e2669014b8 tree 63051331b7ab38c960e28e0d0668efc6749d1c1f",
+    "Stage 4Q-4H-3 commit 33c17f9d064f0d1285bf4bd0c6457c8e6aa3b53f tree 4d21a4d43d5e5eb0ccb5f93fa77ff95862c63a5e (restricted record)",
+    "Disclosure policy 1.0 2026-12-26",
+    "Sync gate cross-agent-sync/0.4.0"
+  ],
+  "authorization_claims": [
+    "local-read",
+    "local-branch",
+    "local-docs",
+    "local-offline-tests",
+    "local-commit",
+    "local-patch"
+  ],
+  "claims": [
+    {
+      "claim": "Production Lambda is still M1 legacy; the M1.4 artifact is verified but not deployed",
+      "label": "C",
+      "source": "owner AWS CLI read-back",
+      "observed_at": "2026-12-25"
+    },
+    {
+      "claim": "Cross-agent round trip (Stage 4Q-4H-3) PASS by ChatGPT independent review",
+      "label": "R",
+      "source": "owner-relayed, Stage 4Q-4H-4 task text",
+      "observed_at": "2026-12-26"
+    },
+    {
+      "claim": "The public edition holds no RESTRICTED value: public check and literal scan against the restricted record pass",
+      "label": "R",
+      "source": "Claude cloud run of sync_gate.py public-check with --restricted",
+      "observed_at": "2026-12-26"
+    },
+    {
+      "claim": "Restricted evidence store location and access not decided",
+      "label": "U",
+      "source": "not decided"
+    },
+    {
+      "claim": "AWS writes, change sets, GitHub push/PR/merge and deployment: NOT AUTHORIZED",
+      "label": "C",
+      "source": "owner Stage 4Q-4H-4 task text",
+      "observed_at": "2026-12-26"
+    }
+  ],
+  "uncertainties": [
+    "Restricted evidence store location and access not decided"
+  ],
+  "unresolved_uncertainties": [
+    {
+      "id": "U2",
+      "item": "Quota case current disposition",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U3",
+      "item": "Notification SQS mapping state (fresh)",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U4",
+      "item": "Stack drift of flight-m1-fetch-prices and foundation",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U5",
+      "item": "Live GetTemplate of flight-m1-fetch-prices equals the repo M1 builder output",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U6",
+      "item": "Full rollback evidence",
+      "critical_for": [
+        "deployment"
+      ]
+    },
+    {
+      "id": "U7",
+      "item": "External hash-pin files (Windows Stage 2A/3 tool folders)",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U8",
+      "item": "handoff/1.2 replacement flow not yet validated by formal Test C",
+      "critical_for": []
+    },
+    {
+      "id": "U9",
+      "item": "Current Windows working tree, and whether the Stage 4Q-4H documentation commits are applied on Windows",
+      "critical_for": []
+    },
+    {
+      "id": "U10",
+      "item": "Restricted evidence store: location and access not yet decided (proposed: a private repository); until then the restricted record is owner-held and in the Claude cloud workspace",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    }
+  ],
+  "treating_unconfirmed_as_unconfirmed": true,
+  "conflicts": [],
+  "unknowns": [
+    "U2",
+    "U3",
+    "U4",
+    "U5",
+    "U6",
+    "U7",
+    "U8",
+    "U9",
+    "U10"
+  ],
+  "next_action": {
+    "action": "The owner hands the Stage 4Q-4H-4 integration design and patch to ChatGPT for independent review before any GitHub remote write.",
+    "source_task": "T12",
+    "preconditions": "Public-edition self-check and public check pass; the restricted record verifies; historical receipts unchanged.",
+    "requires_user_authorization": "owner transfers the files to ChatGPT manually; any later push, PR or merge needs its own owner decision",
+    "out_of_scope": "Push, PR, merge, AWS calls, change sets, deployment, creating the restricted store, Deployment Provenance Gate implementation."
+  },
+  "disposition": "PENDING",
+  "gate_results": {
+    "gate": "cross-agent-sync/0.4.0",
+    "result": "REVIEW_REQUIRED",
+    "handoff_validation": "REVIEW_REQUIRED",
+    "rules": {
+      "H1": "PASS",
+      "H2": "PASS",
+      "H3": "REVIEW_REQUIRED",
+      "H4": "REVIEW_REQUIRED",
+      "H5": "PASS",
+      "H6": "PASS",
+      "H7": "REVIEW_REQUIRED"
+    },
+    "checks": {
+      "SYNC-01": "PASS",
+      "SYNC-02": "UNVERIFIED",
+      "SYNC-03": "PASS",
+      "SYNC-04": "PASS",
+      "SYNC-05": "PASS",
+      "SYNC-06": "UNVERIFIED",
+      "SYNC-07": "PASS",
+      "SYNC-08": "PASS",
+      "SYNC-09": "PASS",
+      "SYNC-10": "PASS"
+    },
+    "synchronization": "COMPLETE_WITH_UNVERIFIED",
+    "deployment_readiness": "NOT_EVALUATED",
+    "authorization": "NOT_GRANTED_BY_THIS_GATE",
+    "restricted_evidence_unresolved": [
+      "account",
+      "production.functions.flight-parser.code_sha256",
+      "production.functions.flight-parser-wrapper.code_sha256",
+      "production.concurrency.limit",
+      "production.concurrency.unreserved",
+      "artifact.bucket",
+      "artifact.version_id"
+    ]
+  },
+  "deployment_readiness_probe": {
+    "operation": "deployment",
+    "result": "BLOCKED",
+    "deployment_readiness": "BLOCKED",
+    "blockers": [
+      "quota",
+      "gates-not-implemented",
+      "rollback-evidence",
+      "fresh-mapping-and-drift",
+      "unverified:U2",
+      "unverified:U3",
+      "unverified:U4",
+      "unverified:U5",
+      "unverified:U6",
+      "unverified:U7",
+      "unverified:U10",
+      "restricted-evidence-unverified",
+      "stale-production-evidence"
+    ],
+    "authorization": "NOT_GRANTED_BY_THIS_GATE"
+  }
+}
