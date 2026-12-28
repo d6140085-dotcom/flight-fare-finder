@@ -86,7 +86,9 @@ def parser_statement(account):
         "Effect": "Allow",
         "Action": ["dynamodb:UpdateItem"],
         "Resource": _table_arn(account),
-        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]}},
+        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["rate#*"]},
+                      # Stage 4Q-4C: ForAllValues is vacuously true when the key is absent, so require it
+                      "Null": {"dynamodb:LeadingKeys": "false"}},
     }
 
 
@@ -97,7 +99,9 @@ def cache_statement(account):
         "Effect": "Allow",
         "Action": ["dynamodb:GetItem", "dynamodb:PutItem"],
         "Resource": _table_arn(account),
-        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]}},
+        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["link#*"]},
+                      # Stage 4Q-4C: ForAllValues is vacuously true when the key is absent, so require it
+                      "Null": {"dynamodb:LeadingKeys": "false"}},
     }
 
 
