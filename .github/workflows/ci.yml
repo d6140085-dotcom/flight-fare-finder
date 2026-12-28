@@ -45,6 +45,19 @@ jobs:
       - run: python -m pip install --require-hashes -r aws/requirements-test.lock
       - name: Full Python suite
         run: python -m unittest aws/tests/test_*.py
+      # Offline SSOT / sync-gate checks on the public edition only: no private evidence, no token, no
+      # AWS, no extra permissions. Tests that need the private evidence record report SKIPPED here.
+      - name: Sync gate (offline, public edition)
+        run: |
+          python -I -B scripts/test_sync_gate.py
+          python -I -B scripts/sync_gate.py self-check --state docs/PROJECT-STATE.md --public --receipts docs/sync-receipts
+          files=""
+          for f in docs/PROJECT-STATE.md docs/CROSS-AGENT-SYNC-GATE.md docs/sync/*.json docs/sync/*.md \
+                   scripts/sync_gate.py scripts/sync_history_check.py scripts/sync_evidence_git.py scripts/test_sync_gate.py \
+                   scripts/readback/*.ps1 docs/sync-receipts/*.json; do
+            files="$files --file $f"
+          done
+          python -I -B scripts/sync_gate.py public-check --state docs/PROJECT-STATE.md $files
 
   typescript:
     name: B · TypeScript, Vitest, ESLint regression

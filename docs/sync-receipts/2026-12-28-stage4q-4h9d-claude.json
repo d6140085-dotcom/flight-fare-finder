@@ -1,0 +1,773 @@
+{
+  "schema": "sync-receipt/1",
+  "observed_at": "2026-12-28T11:45:00+08:00",
+  "state_version": "0.7",
+  "previous_state_version": "0.6",
+  "state_transition": {
+    "from": "0.6",
+    "to": "0.7",
+    "changed_fields": [
+      "account_quota.readbacks.2026-12-28 added: owner AWS CLI read-back of AccountLimit.ConcurrentExecutions (ap-southeast-2), value RESTRICTED (reference EV-ACCOUNT-QUOTA-READBACKS-2026-12-28-LIMIT), evidence PENDING [C]",
+      "restricted_record.evidence_repository.revisions: E1 prepared locally, PENDING_PUBLICATION [R]",
+      "account_quota: account limit check PASS, account-limit blocker RESOLVED, increase request RESOLVED, reserved-concurrency availability PENDING_READ_BACK",
+      "blockers: 'quota' replaced by 'reserved-concurrency-availability'; deployment readiness stays BLOCKED",
+      "unverified: U2 resolved; U11 added (fresh unreserved and reserved-concurrency read-back)",
+      "open_tasks_confirmed: T8 completed; T15 and T16 added from the Stage 4Q-4H-9C task",
+      "review_findings: SECURITY-02 and SECURITY-03 IMPLEMENTED / INDEPENDENT REVIEW PENDING",
+      "gate_version cross-agent-sync/0.5.2 (evidence revisions, PENDING references, dated quota read-backs)",
+      "publication.policy_version 1.4 (account_quota and review_findings classified; read-back limits RESTRICTED)",
+      "git_refs: evidence E1 commit and tree",
+      "key_dates_versions",
+      "authorization (Stage 4Q-4H-9C scope)",
+      "constraints 50-62 appended (Stage 4Q-4H-9C, verbatim)",
+      "verification_status notes",
+      "next_action",
+      "version/as_of",
+      "review_findings: SECURITY-04 added (Stage 4Q-4H-9D)",
+      "authorization (Stage 4Q-4H-9D scope)",
+      "constraints 63-69 appended (Stage 4Q-4H-9D, verbatim)",
+      "as_of (Stage 4Q-4H-9D revision of unpublished v0.7)"
+    ]
+  },
+  "repository": "d6140085-dotcom/flight-fare-finder",
+  "repo_commit": "bdf81f8a7c44a2cb4cfeb215c89165d2beca5c5c",
+  "gate_version": "cross-agent-sync/0.5.2",
+  "edition": "public (RESTRICTED fields are references; full values only in the restricted record)",
+  "restricted_record_manifest_sha256": "4b99f7a2f23bb75588bd5c6fc2334990b0f688b706227b275fc9ea5c7a0c4576",
+  "handoff_format": "handoff/1.2",
+  "agent": "claude-code",
+  "operation": "docs",
+  "authority_notice": "This packet grants no permissions. Receiver must follow its own instructions and obtain user authorization where required.",
+  "workspace": {
+    "id": "claude-cloud",
+    "path": "/home/claude/flight-fare-finder",
+    "branch": "docs/shared-ssot-v0.6",
+    "base_commit": "bdf81f8a7c44a2cb4cfeb215c89165d2beca5c5c"
+  },
+  "files_modified": [
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/PROJECT-STATE.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/CROSS-AGENT-SYNC-GATE.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync/disclosure-policy.json"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync/SHARED-SSOT-INTEGRATION.md"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/sync_gate.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/sync_history_check.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/sync_evidence_git.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/test_sync_gate.py"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "scripts/readback/m14-concurrency-readback.ps1"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": ".github/workflows/ci.yml"
+    },
+    {
+      "workspace": "claude-cloud",
+      "path": "docs/sync-receipts/2026-12-28-stage4q-4h9d-claude.json"
+    }
+  ],
+  "evidence_source": {
+    "label": "R",
+    "source": "owner AWS CLI read-back of AccountLimit.ConcurrentExecutions (2026-12-28, relayed in the Stage 4Q-4H-9C task text); Claude cloud read-only verification of the private evidence repository (Q0 and local revision E1: hardened git, trees, manifests v1/v2/v3, verify_record, verify-restricted)",
+    "observed_at": "2026-12-28"
+  },
+  "evidence_repository_pins": {
+    "name": "d6140085-dotcom/flight-fare-finder-evidence",
+    "visibility": "private",
+    "q0_commit": "e80266a8719983496d08e88e58999e1072d0928a",
+    "merge_commit": "cb7ce5810e38a06517ecd34a59ca18b6fcbb9919",
+    "q0_tree": "4827bfc781309a2050052485939f33233966313b",
+    "manifest_v1_sha256": "4b99f7a2f23bb75588bd5c6fc2334990b0f688b706227b275fc9ea5c7a0c4576",
+    "manifest_v2_sha256": "3161ff78f31faed3f5ad0d7f78ce45c19a7816c97f498f34f52640d1d9bee42c",
+    "manifest_v2_schema": "flight-restricted-record/2",
+    "branch": "main",
+    "verified_at": "2026-12-26",
+    "label": "R",
+    "verified_by": "Claude cloud: tree computed from file bytes, both manifest digests, verify_q0 and verify-restricted PASS (Stage 4Q-4H-7E and 4Q-4H-9A preflight); ChatGPT reported its own checks (owner-relayed)",
+    "scope": "historical evidence integrity only; not current production state",
+    "revisions": [
+      {
+        "id": "E1",
+        "title": "2026-12-28 owner Lambda account quota read-back",
+        "status": "PENDING_PUBLICATION",
+        "commit": "e4a71afec36fc9cd3efb449d9781cff47677c5ce",
+        "commits": [
+          "faa55665468d67ea2b802b08d0c5d9b7730edb1d",
+          "e4a71afec36fc9cd3efb449d9781cff47677c5ce"
+        ],
+        "tree": "527741901301d9825a07d07331abff7bdccda438",
+        "base_commit": "cb7ce5810e38a06517ecd34a59ca18b6fcbb9919",
+        "merge_commit": null,
+        "local_branch": "e1/quota-readback-2026-12-28",
+        "manifest_v3_sha256": "0f105c26247bb25ad27bc6273463c5bac3026a1c18d4cd9ca300a1937efeec8b",
+        "manifest_v3_schema": "flight-restricted-record/3",
+        "adds": [
+          "evidence/EV-ACCOUNT-QUOTA-READBACKS-2026-12-28-LIMIT.json",
+          "manifest-v3.json",
+          "snapshots/2026-12-28/production-runtime/lambda-get-account-settings.json",
+          "tools/test_verify_record.py",
+          "tools/verify_record.py"
+        ],
+        "evidence_refs": [
+          "EV-ACCOUNT-QUOTA-READBACKS-2026-12-28-LIMIT"
+        ],
+        "prepared_at": "2026-12-28",
+        "prepared_by": "Claude cloud (local commit only)",
+        "label": "R",
+        "note": "exists only in Claude's local clone, not on the private remote; append-only on top of the Q0 merge. Becomes VERIFIED only after the owner publishes it and verify-evidence passes on a fresh checkout of it"
+      }
+    ]
+  },
+  "verification_status": {
+    "historical_evidence_integrity": {
+      "status": "VERIFIED",
+      "label": "R",
+      "date": "2026-12-26",
+      "scope": "private Q0 record: tree, manifests v1/v2, evidence references, historical receipts; evidence revision E1 PENDING (prepared locally, not published)"
+    },
+    "current_production_verification": {
+      "status": "NOT_ESTABLISHED",
+      "last_read_back": "2026-12-25",
+      "label": "C",
+      "note": "a valid manifest does not establish fresh AWS runtime state; the 2026-12-28 owner read-back covers AccountLimit.ConcurrentExecutions only",
+      "latest_partial_read_back": "2026-12-28 (account concurrency limit only)"
+    },
+    "deployment_readiness": {
+      "status": "BLOCKED",
+      "reason": "see blockers"
+    },
+    "owner_authorization": {
+      "status": "NOT_GRANTED",
+      "note": "this state grants no deployment, change-set or remote-write permission"
+    }
+  },
+  "verified_tree": {
+    "tree": "dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd",
+    "windows_commit": "d91354a870ab9072e6a46b843e65d0fe6a9b9f05",
+    "claude_cloud_commit": "5c5c288bea0c73f57546f229ac542d75fb58d335",
+    "parent": "7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc",
+    "scope": "Stage 4Q-4C commits only; does not verify the current Windows working tree or that the Stage 4Q-4H documentation commits are present on Windows"
+  },
+  "production": {
+    "status": "M1_LEGACY",
+    "snapshot_observed_at": "2026-12-25",
+    "functions": {
+      "flight-parser": {
+        "code_sha256": {
+          "$redacted": "RESTRICTED",
+          "ref": "EV-PRODUCTION-FUNCTIONS-FLIGHT-PARSER-CODE-SHA256",
+          "digest": "sha256:1b1d4e894e46463460c5512c84d8dc9d112037d8920c341308209f64f4a6d879"
+        }
+      },
+      "flight-parser-wrapper": {
+        "code_sha256": {
+          "$redacted": "RESTRICTED",
+          "ref": "EV-PRODUCTION-FUNCTIONS-FLIGHT-PARSER-WRAPPER-CODE-SHA256",
+          "digest": "sha256:950a91b97341fed55da94a64ac5d9406ab5cb24dac4c6acf01f6da0c024db932"
+        }
+      }
+    }
+  },
+  "target": {
+    "deployed": false
+  },
+  "migration_scope": {
+    "preserve": [
+      "FlightParserLogs",
+      "FlightParserWrapperLogs",
+      "Parser",
+      "Schedule",
+      "SchedulePermission",
+      "Wrapper"
+    ],
+    "modify": {
+      "Parser": [
+        "Code",
+        "Environment",
+        "Handler",
+        "MemorySize",
+        "ReservedConcurrentExecutions",
+        "Role",
+        "Timeout"
+      ],
+      "Wrapper": [
+        "Code",
+        "Environment",
+        "Handler",
+        "MemorySize",
+        "ReservedConcurrentExecutions",
+        "Role",
+        "Timeout"
+      ]
+    },
+    "add": [
+      "ParserInvokeConfig",
+      "WrapperInvokeConfig"
+    ]
+  },
+  "quota_blocked": false,
+  "reserved_concurrency_availability": "PENDING_READ_BACK",
+  "account_quota_readback": {
+    "date": "2026-12-28",
+    "region": "ap-southeast-2",
+    "setting": "AccountLimit.ConcurrentExecutions",
+    "limit": {
+      "$redacted": "RESTRICTED",
+      "ref": "EV-ACCOUNT-QUOTA-READBACKS-2026-12-28-LIMIT",
+      "digest": "sha256:c02777c42b9fe94ce3b87adc36a9f8c507950ace65245b3fff0023ccbec203c5"
+    },
+    "meets_required": true,
+    "evidence_status": "PENDING",
+    "label": "C"
+  },
+  "schedule_state": "DISABLED",
+  "tree_identity": "IDENTICAL",
+  "tree_evidence": {},
+  "tests": [
+    {
+      "scope": "owner-windows/stage4q-4f",
+      "passed": 85,
+      "skipped": 4,
+      "failed": 0
+    },
+    {
+      "scope": "claude-cloud/stage4q-4c-full",
+      "passed": 630,
+      "skipped": 317,
+      "failed": 0
+    },
+    {
+      "scope": "claude-cloud/stage4q-4h-3-sync-gate",
+      "passed": 109,
+      "skipped": 0,
+      "failed": 0
+    }
+  ],
+  "constraints": [
+    {
+      "text": "No AWS writes.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "No GitHub remote writes.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "No deployment.",
+      "source": "Stage 4Q-4H-2 task, header (2026-12-26)"
+    },
+    {
+      "text": "AWS API writes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda changes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "IAM changes.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge enablement.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub PR creation.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Merge.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Access to secrets or credentials.",
+      "source": "Stage 4Q-4H-2 task §8 \"Not allowed\" (2026-12-26)"
+    },
+    {
+      "text": "Do not modify Lambda business logic.",
+      "source": "Stage 4Q-4H-2 task §8 (2026-12-26)"
+    },
+    {
+      "text": "Do not modify the existing Stage 4Q-4C security fix.",
+      "source": "Stage 4Q-4H-2 task §8 (2026-12-26)"
+    },
+    {
+      "text": "AWS IAM modifications.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "CloudFormation CreateChangeSet.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "CloudFormation ExecuteChangeSet.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "Lambda code or configuration updates.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "EventBridge enablement.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "SQS Trigger enablement.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "DynamoDB writes.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "PR creation.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "PR Merge.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "Production email delivery.",
+      "source": "2026-12-25 state synchronization task §11 \"remain NOT AUTHORIZED\""
+    },
+    {
+      "text": "AWS writes.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push, PR or Merge.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda Deployment.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge or SQS trigger activation.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "Credential or secret access.",
+      "source": "Stage 4Q-4H-3 task \"Not authorized\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub PR creation.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Merge.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "AWS modifications.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "CloudFormation Change Sets.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "Lambda deployment.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "EventBridge activation.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "Accessing credentials or secrets.",
+      "source": "Stage 4Q-4H-4 task \"does NOT authorize\" (2026-12-26)"
+    },
+    {
+      "text": "Push any branch.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Open a PR.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Merge.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Change repository settings.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Rewrite history.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Access credentials.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Modify AWS.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Deploy Lambda.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Activate EventBridge or SQS mappings.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "Begin Q1 binding work.",
+      "source": "Stage 4Q-4H-9A task \"DO NOT\" (2026-12-26)"
+    },
+    {
+      "text": "GitHub Push.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "GitHub PR creation.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "GitHub Merge.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "AWS writes.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "AWS deployment.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "CloudFormation Change Set creation or execution.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "Lambda configuration modifications.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "EventBridge activation.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "SQS trigger activation.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "Credential retrieval.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "Repository permission changes.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "Historical Git rewriting.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "Do not execute background workflows.",
+      "source": "Stage 4Q-4H-9C task \"NOT AUTHORIZED\" (2026-12-28)"
+    },
+    {
+      "text": "No AWS operations.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No GitHub Push.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No PR.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No Merge.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No credentials access.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No historical Git rewriting.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    },
+    {
+      "text": "No deployment.",
+      "source": "Stage 4Q-4H-9D task \"Restrictions\" (2026-12-28)"
+    }
+  ],
+  "constraints_verbatim_match": "69/69",
+  "key_dates_acknowledged": [
+    "PROJECT-STATE v0.6 2026-12-26 (public edition)",
+    "Previous PROJECT-STATE v0.5 2026-12-26 (public edition)",
+    "CROSS-AGENT-HANDOFF 1.2.0 2026-12-21",
+    "Production snapshot 2026-12-25 (owner AWS CLI)",
+    "Artifact commit 7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc",
+    "S3 VersionId: RESTRICTED (EV-ARTIFACT-VERSION-ID)",
+    "Claude IaC commit 5c5c288bea0c73f57546f229ac542d75fb58d335 tree dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd",
+    "Owner Windows IaC commit d91354a870ab9072e6a46b843e65d0fe6a9b9f05 tree dac92eeee5018b8879bcf05e4cb92aa7cc49f6fd parent 7e9322a003f332fa45e3e0c9e4fc3b73d8621ebc (owner-verified 2026-12-26)",
+    "Stage 4Q-4H commit 0c85d5e01322c3401d122bc51787abf20820a651 tree a24c5ea2e766c1f225c829abcb406416c96e07f6",
+    "Stage 4Q-4H-2 commit ff1b55db7e26577a5e49f052437e79e2669014b8 tree 63051331b7ab38c960e28e0d0668efc6749d1c1f",
+    "Stage 4Q-4H-3 commit 33c17f9d064f0d1285bf4bd0c6457c8e6aa3b53f tree 4d21a4d43d5e5eb0ccb5f93fa77ff95862c63a5e (restricted record)",
+    "Disclosure policy 1.4 2026-12-28",
+    "Sync gate cross-agent-sync/0.5.2",
+    "Evidence repository Q0 commit e80266a8719983496d08e88e58999e1072d0928a tree 4827bfc781309a2050052485939f33233966313b",
+    "Evidence repository merge commit cb7ce5810e38a06517ecd34a59ca18b6fcbb9919 (main, 2026-12-26)",
+    "Evidence manifest v2 sha256 3161ff78f31faed3f5ad0d7f78ce45c19a7816c97f498f34f52640d1d9bee42c",
+    "Stage 4Q-4H-9B commit d98a0ffa157d71596375452d0a7f83229f0b54d9 tree b2b090b84b416ceaa12c5868c64a269ffbd2da7b (local; independent review pending)",
+    "Owner AWS CLI account quota read-back 2026-12-28 (ap-southeast-2; value RESTRICTED)",
+    "Evidence revision E1 commit e4a71afec36fc9cd3efb449d9781cff47677c5ce tree 527741901301d9825a07d07331abff7bdccda438 (local; PENDING publication)",
+    "Stage 4Q-4H-9D: read-back field allowlists (SECURITY-04), squashed publication patch (2026-12-28)"
+  ],
+  "authorization_claims": [
+    "local-development",
+    "local-offline-tests",
+    "local-commit",
+    "review-package"
+  ],
+  "claims": [
+    {
+      "claim": "Production Lambda is still M1 legacy; the M1.4 artifact is verified but not deployed",
+      "label": "C",
+      "source": "owner AWS CLI read-back",
+      "observed_at": "2026-12-25"
+    },
+    {
+      "claim": "Private evidence repository Q0 e80266a8719983496d08e88e58999e1072d0928a merged as cb7ce5810e38a06517ecd34a59ca18b6fcbb9919 with tree 4827bfc781309a2050052485939f33233966313b and the pinned manifest digests",
+      "label": "R",
+      "source": "Claude cloud read-only hardened git (HEAD commit re-hashed, tree, clean working tree) and hash checks, Stage 4Q-4H-9B",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "The increased Lambda account concurrency limit is applied in ap-southeast-2 and meets the required concurrency (value RESTRICTED)",
+      "label": "C",
+      "source": "owner AWS CLI read-back relayed in the Stage 4Q-4H-9C task text",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "Evidence revision E1 (faa55665468d67ea2b802b08d0c5d9b7730edb1d) is append-only on the Q0 merge and matches its public pins; it is not published, so its evidence is PENDING",
+      "label": "R",
+      "source": "Claude cloud verify-evidence and verify_record on the local E1 checkout",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "SECURITY-02 and SECURITY-03 are implemented; independent review is pending",
+      "label": "C",
+      "source": "Stage 4Q-4H-9C task text",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "SECURITY-04: the read-back script writes only allowlisted scalar fields (tested against a mocked AWS CLI; not run against AWS)",
+      "label": "R",
+      "source": "Claude cloud offline tests (pwsh 7.5 with a mock aws)",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "Historical evidence integrity is not current production verification; apart from the account limit, no AWS read-back exists after 2026-12-25",
+      "label": "C",
+      "source": "Stage 4Q-4H-9C task text and the 2026-12-25 snapshot date",
+      "observed_at": "2026-12-28"
+    },
+    {
+      "claim": "Whether public CI passes with the new step on GitHub runners",
+      "label": "U",
+      "source": "not run on GitHub (no push)"
+    },
+    {
+      "claim": "AWS writes, change sets, GitHub push/PR/merge and deployment: NOT AUTHORIZED",
+      "label": "C",
+      "source": "owner Stage 4Q-4H-9C and 4Q-4H-9D task texts (NOT AUTHORIZED, Restrictions)",
+      "observed_at": "2026-12-28"
+    }
+  ],
+  "uncertainties": [
+    "Whether public CI passes with the new step on GitHub runners"
+  ],
+  "unresolved_uncertainties": [
+    {
+      "id": "U3",
+      "item": "Notification SQS mapping state (fresh)",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U4",
+      "item": "Stack drift of flight-m1-fetch-prices and foundation",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U5",
+      "item": "Live GetTemplate of flight-m1-fetch-prices equals the repo M1 builder output",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U6",
+      "item": "Full rollback evidence",
+      "critical_for": [
+        "deployment"
+      ]
+    },
+    {
+      "id": "U7",
+      "item": "External hash-pin files (Windows Stage 2A/3 tool folders)",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    },
+    {
+      "id": "U8",
+      "item": "handoff/1.2 replacement flow not yet validated by formal Test C",
+      "critical_for": []
+    },
+    {
+      "id": "U9",
+      "item": "Current Windows working tree, and whether the Stage 4Q-4H documentation commits are applied on Windows",
+      "critical_for": []
+    },
+    {
+      "id": "U11",
+      "item": "Fresh read-back of AccountLimit.UnreservedConcurrentExecutions and of the current reserved concurrency of flight-parser and flight-parser-wrapper",
+      "critical_for": [
+        "change-set",
+        "deployment"
+      ]
+    }
+  ],
+  "treating_unconfirmed_as_unconfirmed": true,
+  "conflicts": [],
+  "unknowns": [
+    "U3",
+    "U4",
+    "U5",
+    "U6",
+    "U7",
+    "U8",
+    "U9",
+    "U11"
+  ],
+  "next_action": {
+    "action": "The owner hands the Stage 4Q-4H-9D review package (squashed public patch, private E1 bundle, hardened read-back script) to ChatGPT for independent review.",
+    "source_task": "T16",
+    "preconditions": "Self-check, public check, history check (on the approved Windows base), verify-evidence and the private verify_record pass; Q0 files and historical receipts unchanged.",
+    "requires_user_authorization": "owner transfers the files to ChatGPT manually; publishing E1, any public push, PR or merge, and running the AWS read-back each need their own owner decision",
+    "out_of_scope": "Push, PR, merge, repository settings, AWS writes or calls, change sets, Lambda configuration, EventBridge or SQS activation, credentials, Q1 binding."
+  },
+  "disposition": "PENDING",
+  "gate_results": {
+    "gate": "cross-agent-sync/0.5.2",
+    "result": "REVIEW_REQUIRED",
+    "handoff_validation": "REVIEW_REQUIRED",
+    "rules": {
+      "H1": "PASS",
+      "H2": "PASS",
+      "H3": "REVIEW_REQUIRED",
+      "H4": "REVIEW_REQUIRED",
+      "H5": "PASS",
+      "H6": "PASS",
+      "H7": "REVIEW_REQUIRED"
+    },
+    "checks": {
+      "SYNC-01": "PASS",
+      "SYNC-02": "UNVERIFIED",
+      "SYNC-03": "PASS",
+      "SYNC-04": "PASS",
+      "SYNC-05": "PASS",
+      "SYNC-06": "UNVERIFIED",
+      "SYNC-07": "PASS",
+      "SYNC-08": "PASS",
+      "SYNC-09": "PASS",
+      "SYNC-10": "PASS"
+    },
+    "synchronization": "COMPLETE_WITH_UNVERIFIED",
+    "deployment_readiness": "NOT_EVALUATED",
+    "authorization": "NOT_GRANTED_BY_THIS_GATE",
+    "restricted_evidence_unresolved": [
+      "account",
+      "production.functions.flight-parser.code_sha256",
+      "production.functions.flight-parser-wrapper.code_sha256",
+      "production.concurrency.limit",
+      "production.concurrency.unreserved",
+      "artifact.bucket",
+      "artifact.version_id",
+      "account_quota.readbacks.2026-12-28.limit"
+    ]
+  },
+  "deployment_readiness_probe": {
+    "operation": "deployment",
+    "result": "BLOCKED",
+    "deployment_readiness": "BLOCKED",
+    "blockers": [
+      "reserved-concurrency-availability",
+      "gates-not-implemented",
+      "rollback-evidence",
+      "fresh-mapping-and-drift",
+      "unverified:U3",
+      "unverified:U4",
+      "unverified:U5",
+      "unverified:U6",
+      "unverified:U7",
+      "unverified:U11",
+      "restricted-evidence-unverified",
+      "stale-production-evidence"
+    ],
+    "authorization": "NOT_GRANTED_BY_THIS_GATE"
+  }
+}
