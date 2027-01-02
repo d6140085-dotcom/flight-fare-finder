@@ -39,6 +39,14 @@ local_api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(local_api)
 
 
+def month_sequence(now_iso, count, start=1):
+    """`count` consecutive YYYY-MM values starting `start` months after `now_iso`'s month in Asia/Taipei."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.fromisoformat(now_iso.replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=8)))
+    return [f"{now.year + (now.month - 1 + k) // 12:04d}-{(now.month - 1 + k) % 12 + 1:02d}"
+            for k in range(start, start + count)]
+
+
 def clean_env(**changes):
     """A minimal environment: no proxies, no real credentials. DDB_ENDPOINT is passed through."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"),
@@ -345,7 +353,10 @@ class HarnessIntegrationTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
-    def reset(self, now=None, new_tokens=None, rows=None):
+    def reset(self, now=VECTORS["now"], new_tokens=None, rows=None):
+        # M0-01: every integration test runs on the shared fixed clock (2026-11-05T03:00:00Z, Asia/Taipei
+        # 2026-11-05 11:00; selectable months 2026-12 ... 2027-11), so fixed months in the tests never
+        # expire as the calendar moves. Pass now=None only for a test that needs the real clock.
         status, out = self.control("POST", "/reset", {"now": now, "new_tokens": new_tokens, "rows": rows or {}})
         self.assertEqual(status, 200, out)
         self.assertTrue(all(t.startswith("test-") for t in out["tables"]))
@@ -516,11 +527,9 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertFalse(moved["version"].startswith("legacy-"))
 
     def test_ten_subscription_limit(self):
-        # The harness process uses the real clock: take the next eleven selectable months (from
-        # next month in Asia/Taipei) instead of fixed ones, which expire as the calendar moves.
-        from datetime import datetime, timedelta, timezone
-        now = datetime.now(timezone(timedelta(hours=8)))
-        ahead = [f"{now.year + (now.month - 1 + k) // 12:04d}-{(now.month - 1 + k) % 12 + 1:02d}" for k in range(1, 12)]
+        # M0-01: the harness runs on the shared fixed clock (setUp), so the eleven months after the
+        # clock's month are fixed: 2026-12 ... 2027-10 (the window itself runs to 2027-11).
+        ahead = month_sequence(VECTORS["now"], 11)
         for month in ahead[:10]:
             self.assertEqual(self.create("BKK", month)[0], 201, month)
         status, _, body, _ = self.create("BKK", ahead[10])
@@ -532,6 +541,34 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertEqual(self.create("BKK", ahead[10])[0], 201)
         self.assertEqual(len(self.rows()), 10)
         self.assertEqual(self.state()["quota"]["user@example.com"]["count"], 10)
+
+    def test_month_and_year_boundaries_asia_taipei(self):
+        """M0-01: the production window rule (the 12 calendar months starting next month, Asia/Taipei)
+        at the year and month boundaries, through the real handler; rejected months never touch the quota."""
+        cases = [
+            # (clock UTC, Taipei wall time, first selectable, last selectable)
+            ("2026-12-31T15:59:59Z", "2026-12-31 23:59:59", "2027-01", "2027-12"),
+            ("2026-12-31T16:00:00Z", "2027-01-01 00:00:00", "2027-02", "2028-01"),
+            ("2027-02-28T15:59:59Z", "2027-02-28 23:59:59", "2027-03", "2028-02"),
+            ("2027-02-28T16:00:00Z", "2027-03-01 00:00:00", "2027-04", "2028-03"),
+            ("2027-11-30T16:00:00Z", "2027-12-01 00:00:00", "2028-01", "2028-12"),
+        ]
+        for now, taipei, first, last in cases:
+            with self.subTest(taipei=taipei):
+                self.reset(now=now)
+                window = month_sequence(now, 12)
+                self.assertEqual((window[0], window[-1]), (first, last))
+                before = month_sequence(now, 1, start=0)[0]          # the current Taipei month
+                after = month_sequence(now, 1, start=13)[0]          # one past the window
+                for dest, month, want in (("OSA", before, 400), ("NGO", first, 201), ("FUK", last, 201), ("OKA", after, 400)):
+                    status, _, body, _ = self.create(dest, month)
+                    self.assertEqual(status, want, (taipei, dest, month, body))
+                    if want == 400:
+                        self.assertEqual(body["error"], "invalid_departure_month")
+                self.assertEqual(len(self.rows()), 2)
+                self.assertEqual(self.state()["quota"]["user@example.com"]["count"], 2)
+                listed = self.http.call("GET", "/subscriptions")[2]
+                self.assertEqual(listed["limits"], {"max": 10, "used": 2})
 
     # ---- C. concurrency ----------------------------------------------------------------------
     def burst(self, bodies, token="harness-token-user"):
