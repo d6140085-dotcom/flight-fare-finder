@@ -90,8 +90,10 @@ describe.skipIf(!ENABLED)("HttpSubscriptionsClient over real HTTP (local harness
     expect(res.status).toBe(200);
     return (await res.json()) as T;
   }
+  // M0-01: every reset uses the shared fixed clock (selectable 2026-12 … 2027-11) unless a body sets
+  // its own, so the fixed months below never expire as the calendar moves.
   const reset = (body: Record<string, unknown> = {}) =>
-    control("POST", "/reset", { rows: {}, ...body });
+    control("POST", "/reset", { rows: {}, now: vectors.now, ...body });
   const state = () => control<State>("GET", "/state");
   const client = (token = vectors.token) =>
     new HttpSubscriptionsClient({ baseUrl: info.api_url, getToken: async () => token });
